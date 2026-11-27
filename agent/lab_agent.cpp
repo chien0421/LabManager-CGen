@@ -1,4 +1,3 @@
-// Tien trinh giao dien nguoi dung (Session HocSinh): Ket noi WebSocket & dieu phoi
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -54,7 +53,7 @@ std::atomic<bool> g_stop{false};
 std::atomic<bool> g_wsConnected{false};
 std::atomic<bool> g_isZoomed{false};
 std::atomic<bool> g_isPresentSource{false};
-std::atomic<int> g_targetFps{30};
+std::atomic<int> g_streamHeight{900};
 
 HWND g_msgHwnd = nullptr;
 lm::LockOverlay g_lock;
@@ -198,14 +197,14 @@ void HandleServerTextCommand(const std::string& msg) {
     g_isPresentSource.store(false);
     PostUiCommand(new UiCommand{UiCommandType::kBcastStop, L"", L""});
   } else if (type == "present_start") {
-    int fps = lm::JsonGetInt(msg, "fps", 30);
-    g_targetFps.store(fps > 0 ? fps : 30);
+    int h = lm::JsonGetInt(msg, "height", 900);
+    if (h == 720 || h == 900 || h == 1080) g_streamHeight.store(h);
     g_isPresentSource.store(true);
   } else if (type == "present_stop") {
     g_isPresentSource.store(false);
-  } else if (type == "fps") {
-    int fps = lm::JsonGetInt(msg, "fps", 30);
-    if (fps >= 1 && fps <= 60) g_targetFps.store(fps);
+  } else if (type == "resolution") {
+    int h = lm::JsonGetInt(msg, "height", 900);
+    if (h == 720 || h == 900 || h == 1080) g_streamHeight.store(h);
   } else if (type == "ota_update") {
     std::string url = lm::JsonGetString(msg, "url", "/updates/lab_agent.exe");
     std::string sha = lm::JsonGetString(msg, "sha256");
@@ -217,24 +216,26 @@ void HandleServerTextCommand(const std::string& msg) {
   }
 }
 
-// Luồng chụp màn hình gửi lên Server (lưới 36 máy hoặc phát mẫu 60FPS)
+// Luồng chụp màn hình gửi lên Server (lưới 36 máy, phóng to, hoặc chiếu mẫu theo độ phân giải)
 void ScreenCaptureLoop() {
   while (!g_stop.load()) {
     if (g_wsConnected.load()) {
+      int h = g_streamHeight.load();
+      int w = (h == 1080) ? 1920 : (h == 720 ? 1280 : 1600);
+      int q = (h == 1080) ? 80 : (h == 720 ? 68 : 75);
+
       if (g_isPresentSource.load()) {
-        int fps = g_targetFps.load();
-        auto frame = lm::CaptureScreenJpeg(1600, 900, 75);
+        auto frame = lm::CaptureScreenJpeg(w, h, q);
         WsSendBinary(frame);
-        int delayMs = 1000 / (fps > 0 ? fps : 30);
-        std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
+        std::this_thread::sleep_for(std::chrono::milliseconds(33));
         continue;
       } else if (g_isZoomed.load()) {
-        auto frame = lm::CaptureScreenJpeg(1280, 720, 72);
+        auto frame = lm::CaptureScreenJpeg(w, h, q);
         WsSendBinary(frame);
-        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        std::this_thread::sleep_for(std::chrono::milliseconds(140));
         continue;
       } else {
-        auto thumb = lm::CaptureScreenJpeg(320, 180, 45);
+        auto thumb = lm::CaptureScreenJpeg(320, 180, 48);
         WsSendBinary(thumb);
       }
     }
@@ -263,7 +264,6 @@ void NetworkLoop() {
       continue;
     }
 
-    // Tăng thời gian chịu trễ mạng Wi-Fi lên 30 giây
     DWORD timeoutMs = 30000;
     WinHttpSetTimeouts(hSession, 5000, 5000, timeoutMs, timeoutMs);
 
@@ -299,7 +299,6 @@ void NetworkLoop() {
             g_wsConnected.store(true);
           }
 
-          // Khai báo thông tin trạm & phiên bản hiện tại để Server kiểm tra OTA
           std::string hello = "{\"type\":\"hello\",\"station_id\":" +
                               std::to_string(g_cfg.station_id) +
                               ",\"version\":\"" + lm::JsonEscape(g_cfg.version) + "\"}";
@@ -382,7 +381,6 @@ LRESULT CALLBACK AgentMsgWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
-  // Đảm bảo chỉ chạy 1 thực thể lab_agent.exe duy nhất trong phiên người dùng
   HANDLE hMutex = CreateMutexW(nullptr, TRUE, L"Local\\LabManagerCGenAgentSingleton");
   if (GetLastError() == ERROR_ALREADY_EXISTS) {
     if (hMutex) CloseHandle(hMutex);

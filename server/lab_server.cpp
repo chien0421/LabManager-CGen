@@ -1,4 +1,3 @@
-// HTTP & WebSocket Server C++ tren may Giao vien + Quan ly OTA
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -11,6 +10,7 @@
 #include <windows.h>
 #include <wincrypt.h>
 #include <winhttp.h>
+#include <shellapi.h>
 
 #include <algorithm>
 #include <atomic>
@@ -66,7 +66,7 @@ std::atomic<bool> g_netLocked{true};
 std::atomic<bool> g_teacherBroadcasting{false};
 std::atomic<int> g_studentPresentId{0};
 std::atomic<int> g_zoomedStationId{0};
-std::atomic<int> g_targetFps{30};
+std::atomic<int> g_streamHeight{900};
 
 std::string g_authToken;
 std::string g_latestAvailableVersion = kCurrentServerVersion;
@@ -195,7 +195,6 @@ void NotifyDashboardsText(const std::string& json) {
 
 void NotifyDashboardsBinary(int stationId, const std::vector<uint8_t>& jpeg) {
   if (jpeg.empty()) return;
-  // Gắn 1 byte stationId ở đầu gói nhị phân để trình duyệt biết ảnh của máy nào
   std::vector<uint8_t> pkt(1 + jpeg.size());
   pkt[0] = static_cast<uint8_t>(stationId);
   std::memcpy(pkt.data() + 1, jpeg.data(), jpeg.size());
@@ -218,7 +217,7 @@ std::string BuildStatusJson() {
       << "\",\"net_locked\":" << (g_netLocked.load() ? "true" : "false")
       << ",\"teacher_bcast\":" << (g_teacherBroadcasting.load() ? "true" : "false")
       << ",\"student_present\":" << g_studentPresentId.load()
-      << ",\"fps\":" << g_targetFps.load() << ",\"stations\":[";
+      << ",\"height\":" << g_streamHeight.load() << ",\"stations\":[";
 
   for (int i = 1; i <= kMaxStations; ++i) {
     if (i > 1) oss << ",";
@@ -336,13 +335,14 @@ void DiscoveryThread() {
 void TeacherBroadcastThread() {
   while (!g_stopServer.load()) {
     if (g_teacherBroadcasting.load()) {
-      int fps = g_targetFps.load();
-      auto frame = lm::CaptureScreenJpeg(1600, 900, 75);
+      int h = g_streamHeight.load();
+      int w = (h == 1080) ? 1920 : (h == 720 ? 1280 : 1600);
+      int q = (h == 1080) ? 80 : (h == 720 ? 68 : 75);
+      auto frame = lm::CaptureScreenJpeg(w, h, q);
       if (!frame.empty()) {
         BroadcastToAllStationsBinary(frame, 0);
       }
-      int delayMs = 1000 / (fps > 0 ? fps : 30);
-      std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
+      std::this_thread::sleep_for(std::chrono::milliseconds(33));
     } else {
       std::this_thread::sleep_for(std::chrono::milliseconds(150));
     }
@@ -362,9 +362,10 @@ void HandleStationWebSocket(SOCKET sock, int stationId, const std::string& clien
     g_stations[stationId].ip = clientIp;
   }
 
-  // Đồng bộ ngay trạng thái hiện tại của lớp cho máy vừa kết nối
   SendToStationText(stationId, std::string("{\"type\":\"net_lock\",\"restrict\":") +
                                    (g_netLocked.load() ? "true}" : "false}"));
+  SendToStationText(stationId, "{\"type\":\"resolution\",\"height\":" +
+                                   std::to_string(g_streamHeight.load()) + "}");
   if (g_stations[stationId].locked) {
     SendToStationText(stationId, "{\"type\":\"lock\"}");
   }
@@ -409,10 +410,10 @@ void HandleStationWebSocket(SOCKET sock, int stationId, const std::string& clien
     }
 
     if (opcode == 0x08) {
-      break;  // Close
+      break;
     } else if (opcode == 0x09) {
       std::lock_guard<std::mutex> lock(g_stations[stationId].sendMutex);
-      WsSendFrame(sock, 0x0A, payload.data(), payload.size());  // Pong
+      WsSendFrame(sock, 0x0A, payload.data(), payload.size());
     } else if (opcode == 0x01 && fin) {
       std::string text(reinterpret_cast<const char*>(payload.data()), payload.size());
       std::string type = lm::JsonGetString(text, "type");
@@ -422,7 +423,6 @@ void HandleStationWebSocket(SOCKET sock, int stationId, const std::string& clien
           std::lock_guard<std::mutex> lock(g_stations[stationId].sendMutex);
           g_stations[stationId].version = ver;
         }
-        // Nếu Server đã tải sẵn bản Agent mới hơn trong updates/, đẩy lệnh cập nhật ngay
         if (!g_otaAgentSha256.empty() && ver != g_latestAvailableVersion) {
           std::string otaCmd = "{\"type\":\"ota_update\",\"url\":\"/updates/lab_agent.exe\",\"sha256\":\"" +
                                g_otaAgentSha256 + "\",\"version\":\"" + g_latestAvailableVersion + "\"}";
@@ -437,7 +437,6 @@ void HandleStationWebSocket(SOCKET sock, int stationId, const std::string& clien
       }
       NotifyDashboardsBinary(stationId, payload);
 
-      // Nếu máy học sinh này đang được chọn chiếu mẫu cho cả lớp -> phát tiếp tới 35 máy còn lại
       if (g_studentPresentId.load() == stationId) {
         BroadcastToAllStationsBinary(payload, stationId);
       }
@@ -611,7 +610,6 @@ void HandleClientConnection(SOCKET clientSock, std::string clientIp) {
     if (html.empty()) html = "<h1>Missing web/sodo.html</h1>";
     SendHttpResponse(clientSock, 200, "text/html; charset=utf-8", html);
   } else if (path == "/pac/block") {
-    // Chỉ cho phép truy cập nội bộ phòng máy & Canvas LMS
     std::string pac =
         "function FindProxyForURL(url, host) {\n"
         "  if (isPlainHostName(host) || shExpMatch(host, '*.local') ||\n"
@@ -639,7 +637,7 @@ void HandleClientConnection(SOCKET clientSock, std::string clientIp) {
     SendHttpResponse(clientSock, 200, "application/json; charset=utf-8", BuildStatusJson());
   } else if (path == "/api/command" && method == "POST") {
     std::string action = lm::JsonGetString(body, "action");
-    int target = lm::JsonGetInt(body, "target", 0);  // 0 = tất cả máy
+    int target = lm::JsonGetInt(body, "target", 0);
 
     if (action == "lock" || action == "unlock") {
       bool lockState = (action == "lock");
@@ -678,21 +676,19 @@ void HandleClientConnection(SOCKET clientSock, std::string clientIp) {
       g_teacherBroadcasting.store(false);
       int prevSt = g_studentPresentId.exchange(target);
       if (prevSt > 0 && prevSt != target) SendToStationText(prevSt, "{\"type\":\"present_stop\"}");
-      int fps = g_targetFps.load();
-      SendToStationText(target, "{\"type\":\"present_start\",\"fps\":" + std::to_string(fps) + "}");
+      int h = g_streamHeight.load();
+      SendToStationText(target, "{\"type\":\"present_start\",\"height\":" + std::to_string(h) + "}");
       BroadcastToAllStationsText("{\"type\":\"bcast_start\"}", target);
     } else if (action == "bcast_stop") {
       g_teacherBroadcasting.store(false);
       int prevSt = g_studentPresentId.exchange(0);
       if (prevSt > 0) SendToStationText(prevSt, "{\"type\":\"present_stop\"}");
       BroadcastToAllStationsText("{\"type\":\"bcast_stop\"}");
-    } else if (action == "fps") {
-      int fps = std::clamp(lm::JsonGetInt(body, "fps", 30), 1, 60);
-      g_targetFps.store(fps);
-      int curSt = g_studentPresentId.load();
-      if (curSt > 0) {
-        SendToStationText(curSt, "{\"type\":\"fps\",\"fps\":" + std::to_string(fps) + "}");
-      }
+    } else if (action == "resolution") {
+      int h = lm::JsonGetInt(body, "height", 900);
+      if (h != 720 && h != 900 && h != 1080) h = 900;
+      g_streamHeight.store(h);
+      BroadcastToAllStationsText("{\"type\":\"resolution\",\"height\":" + std::to_string(h) + "}");
     } else if (action == "shutdown" || action == "restart") {
       std::string cmd = std::string("{\"type\":\"") + action + "\"}";
       if (target == 0) BroadcastToAllStationsText(cmd);
@@ -770,6 +766,8 @@ int main() {
   printf("  LabManager-CGen Server v%s dang chay tai cong %d\n", kCurrentServerVersion, kServerPort);
   printf("  Mo trinh duyet: http://localhost:%d\n", kServerPort);
   printf("==========================================================\n");
+
+  ShellExecuteW(nullptr, L"open", L"http://localhost:8000", nullptr, nullptr, SW_SHOWNORMAL);
 
   while (!g_stopServer.load()) {
     sockaddr_in clientAddr{};

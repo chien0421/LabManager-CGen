@@ -1,74 +1,208 @@
-<!-- Giao dien giam sat 36 may -->
 <!DOCTYPE html>
 <html lang="vi">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LabManager-CGen — Quản lý Phòng Thực Hành</title>
+  <title>LabManager-CGen — Giám sát Phòng Máy</title>
   <style>
-    :root { --bg: #0f172a; --card: #1e293b; --border: #334155; --text: #f8fafc; --muted: #94a3b8; --accent: #38bdf8; --danger: #ef4444; --ok: #22c55e; }
+    :root {
+      --bg: #070b14; --panel: #0d1322; --card: #111827; --border: #1e293b;
+      --text: #f1f5f9; --muted: #64748b; --accent: #0ea5e9; --purple: #6366f1;
+      --orange: #f97316; --green: #10b981; --red: #ef4444;
+    }
     * { box-sizing: border-box; font-family: 'Segoe UI', system-ui, sans-serif; }
-    body { margin: 0; background: var(--bg); color: var(--text); }
-    header { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; padding: 12px 20px; background: #020617; border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 20; }
-    .brand { font-weight: 700; font-size: 18px; color: var(--accent); display: flex; align-items: center; gap: 10px; }
-    .badge { font-size: 12px; padding: 2px 8px; border-radius: 99px; background: #1e293b; color: var(--muted); }
-    .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-    button, select, input { background: var(--card); color: var(--text); border: 1px solid var(--border); padding: 7px 12px; border-radius: 6px; cursor: pointer; font-size: 13px; }
-    button:hover { border-color: var(--accent); }
-    button.primary { background: #0284c7; border-color: #0284c7; font-weight: 600; }
-    button.danger { background: #b91c1c; border-color: #b91c1c; }
-    button.ok { background: #15803d; border-color: #15803d; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; padding: 16px 20px; }
-    .station { background: var(--card); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; display: flex; flex-direction: column; }
-    .station.online { border-color: #0ea5e9; }
-    .station.locked { border-color: var(--danger); }
-    .st-head { display: flex; justify-content: space-between; align-items: center; padding: 6px 10px; background: rgba(2, 6, 23, 0.5); font-size: 13px; font-weight: 600; }
-    .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 6px; background: #64748b; }
-    .online .dot { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
-    .screen-box { aspect-ratio: 16 / 9; background: #020617; display: flex; align-items: center; justify-content: center; cursor: pointer; position: relative; }
-    .screen-box img { width: 100%; height: 100%; object-fit: cover; display: none; }
-    .screen-box span { color: var(--muted); font-size: 12px; }
-    .st-actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 6px; border-top: 1px solid var(--border); }
-    .st-actions button { padding: 4px; font-size: 11px; }
-    .modal { position: fixed; inset: 0; background: rgba(0,0,0,0.85); display: none; flex-direction: column; z-index: 50; }
-    .modal-bar { display: flex; justify-content: space-between; align-items: center; padding: 10px 20px; background: #020617; }
+    body { margin: 0; background: var(--bg); color: var(--text); display: flex; height: 100vh; overflow: hidden; }
+
+    /* Thanh công cụ bên trái */
+    aside {
+      width: 220px; background: var(--panel); border-right: 1px solid var(--border);
+      padding: 10px; display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; overflow-y: auto;
+    }
+    .nav-tabs { display: grid; grid-template-columns: 1fr 1fr; background: #020617; padding: 3px; border-radius: 8px; border: 1px solid var(--border); }
+    .nav-tabs button { background: transparent; border: none; color: var(--muted); padding: 6px 4px; border-radius: 6px; font-weight: 700; font-size: 12px; cursor: pointer; }
+    .nav-tabs button.active { background: var(--accent); color: #fff; }
+
+    .sec-label { font-size: 10px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; margin-top: 4px; }
+    .side-select {
+      width: 100%; background: #1e293b; color: #f8fafc; border: 1px solid #334155;
+      border-radius: 7px; padding: 7px 9px; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .btn {
+      width: 100%; border: none; border-radius: 7px; padding: 8px 10px; color: #fff;
+      font-weight: 600; font-size: 12.5px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px;
+      transition: filter 0.15s;
+    }
+    .btn:hover { filter: brightness(1.12); }
+    .btn-purple { background: var(--purple); }
+    .btn-blue { background: #0284c7; }
+    .btn-orange { background: var(--orange); }
+    .btn-amber { background: #d97706; }
+    .btn-green { background: var(--green); }
+    .btn-red { background: #dc2626; }
+    .btn-slate { background: #1e293b; border: 1px solid #334155; }
+    .btn-editing { background: #ea580c; box-shadow: 0 0 0 2px rgba(234, 88, 12, 0.4); }
+
+    .stat-box { background: #080d1a; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12px; margin-top: 2px; }
+    .stat-row { display: flex; justify-content: space-between; margin: 3px 0; }
+
+    /* Khu vực chính bên phải */
+    .main-wrap { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+    .top-header {
+      display: grid; grid-template-columns: 280px 1fr; gap: 10px; padding: 8px 14px;
+      background: #080d1a; border-bottom: 1px solid var(--border); align-items: center;
+    }
+    .board-banner {
+      background: #10182b; border: 1px solid #1e293b; border-radius: 8px; padding: 7px 12px;
+      text-align: center; font-weight: 700; font-size: 12.5px; letter-spacing: 0.5px;
+    }
+    .banner-gv { color: #fbbf24; }
+    .banner-scr { color: #38bdf8; display: flex; justify-content: space-between; align-items: center; }
+
+    /* Lưới cụm Bàn tối ưu chiều dọc */
+    .desks-container {
+      flex: 1; overflow-y: auto; padding: 10px 14px;
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; align-content: start;
+    }
+    .desk-group {
+      background: #0b1120; border: 1px solid #1e293b; border-radius: 10px; padding: 8px;
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .desk-group.drag-over-desk { border: 2px dashed var(--accent); }
+    .desk-title {
+      display: flex; justify-content: space-between; align-items: center;
+      font-size: 11px; font-weight: 700; color: #94a3b8; text-transform: uppercase; padding: 0 2px;
+    }
+    .desk-slots { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+
+    /* Ô máy tính Full màn hình + Overlay mờ giống mẫu Python */
+    .pc-card {
+      position: relative; aspect-ratio: 16 / 10; background: #070c18;
+      border: 1px solid #1e293b; border-radius: 9px; overflow: hidden;
+      cursor: pointer; transition: border-color 0.15s, transform 0.1s;
+    }
+    .pc-card:hover { border-color: #38bdf8; }
+    .pc-card.online { border-color: #0284c7; }
+    .pc-card.locked { border-color: var(--red); }
+    .pc-card.watched { box-shadow: 0 0 0 1.5px #f59e0b; }
+    .pc-card[draggable="true"] { cursor: grab; border-style: dashed; border-color: #f97316; }
+    .pc-card.drag-over { outline: 2px solid #38bdf8; }
+
+    /* Ảnh màn hình tràn 100% ô */
+    .pc-full-img {
+      position: absolute; inset: 0; width: 100%; height: 100%;
+      object-fit: cover; display: none; z-index: 1;
+    }
+    .pc-placeholder {
+      position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+      font-size: 11px; font-style: italic; color: #475569; z-index: 1; pointer-events: none;
+    }
+
+    /* Pill số hiệu máy nổi mờ góc trên trái */
+    .pc-badge-id {
+      position: absolute; top: 6px; left: 6px; z-index: 3;
+      background: rgba(10, 15, 28, 0.72); backdrop-filter: blur(6px);
+      border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 7px;
+      padding: 2px 7px; font-size: 12px; font-weight: 800; color: #e2e8f0;
+      display: flex; align-items: center; gap: 5px; pointer-events: none;
+    }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: #475569; }
+    .online .dot { background: #22c55e; box-shadow: 0 0 6px #22c55e; }
+
+    /* Cụm nút thao tác nổi mờ góc trên phải */
+    .pc-overlay-btns {
+      position: absolute; top: 6px; right: 6px; z-index: 4;
+      display: flex; gap: 4px; opacity: 0.82; transition: opacity 0.15s;
+    }
+    .pc-card:hover .pc-overlay-btns { opacity: 1; }
+    .ov-btn {
+      width: 24px; height: 24px; border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.12);
+      display: flex; align-items: center; justify-content: center; font-size: 11px;
+      cursor: pointer; color: #fff; backdrop-filter: blur(6px); padding: 0;
+    }
+    .ov-bcast { background: rgba(99, 102, 241, 0.45); }
+    .ov-bcast:hover { background: rgba(99, 102, 241, 0.9); }
+    .ov-msg { background: rgba(14, 165, 233, 0.35); }
+    .ov-msg:hover { background: rgba(14, 165, 233, 0.85); }
+    .ov-lock { background: rgba(217, 119, 6, 0.55); }
+    .ov-lock:hover { background: rgba(217, 119, 6, 0.95); }
+
+    /* Nhãn tên học sinh nổi mờ ở mép dưới */
+    .pc-overlay-name {
+      position: absolute; left: 0; right: 0; bottom: 0; z-index: 3;
+      padding: 4px 8px; text-align: center; font-size: 11px; font-style: italic; color: #64748b;
+      background: linear-gradient(to top, rgba(6, 10, 20, 0.88) 40%, rgba(6, 10, 20, 0));
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none;
+    }
+    .pc-overlay-name.assigned { font-style: normal; font-weight: 600; color: #f1f5f9; }
+
+    /* Modal phóng to */
+    .modal { position: fixed; inset: 0; background: rgba(2, 6, 23, 0.92); display: none; flex-direction: column; z-index: 50; }
+    .modal-bar { display: flex; justify-content: space-between; align-items: center; padding: 10px 20px; background: #0f172a; border-bottom: 1px solid #1e293b; }
     .modal-body { flex: 1; display: flex; align-items: center; justify-content: center; padding: 12px; }
-    .modal-body img { max-width: 100%; max-height: 85vh; border: 1px solid var(--border); border-radius: 6px; }
+    .modal-body img { max-width: 100%; max-height: 86vh; border: 1px solid #334155; border-radius: 6px; }
   </style>
 </head>
 <body>
-  <header>
-    <div class="brand">
-      <span>LabManager-CGen</span>
-      <span class="badge" id="onlineCount">0 / 36 Online</span>
-      <span class="badge" id="verBadge">v1.0.0</span>
+  <aside>
+    <div class="nav-tabs">
+      <button class="active">🖥 Phòng máy</button>
+      <button onclick="location.href='/sodo.html'">🪑 Sơ đồ lớp</button>
     </div>
-    <div class="toolbar">
-      <button class="danger" onclick="sendCmd('lock', 0)">Khóa cả lớp</button>
-      <button class="ok" onclick="sendCmd('unlock', 0)">Mở cả lớp</button>
-      <button id="btnNet" class="danger" onclick="toggleNet()">Net: Đang khóa (Chỉ Canvas)</button>
-      <button id="btnBcast" class="primary" onclick="toggleTeacherBcast()">Chiếu màn hình GV</button>
-      <select id="fpsSelect" onchange="changeFps()">
-        <option value="15">15 FPS</option>
-        <option value="30" selected>30 FPS</option>
-        <option value="60">60 FPS</option>
-      </select>
-      <button onclick="sendToastAll()">Gửi thông báo</button>
-      <button onclick="location.href='/sodo.html'">Sơ đồ lớp</button>
-      <button onclick="syncOta()" title="Tải bản mới nhất từ GitHub và cập nhật toàn bộ 36 máy">Cập nhật OTA</button>
-    </div>
-  </header>
 
-  <main class="grid" id="grid"></main>
+    <div class="sec-label">Lớp học & Chất lượng</div>
+    <select id="activeClassSelect" class="side-select" onchange="onSelectActiveClass()" title="Chọn lớp đang học"></select>
+    <select id="resSelect" class="side-select" onchange="changeResolution()" title="Độ phân giải trình chiếu">
+      <option value="720">Độ phân giải: 720p (Tiêu chuẩn)</option>
+      <option value="900" selected>Độ phân giải: 900p (HD+ Nét)</option>
+      <option value="1080">Độ phân giải: 1080p (Full HD)</option>
+    </select>
+
+    <div class="sec-label">Thao tác lớp học</div>
+    <button id="btnBcast" class="btn btn-purple" onclick="toggleTeacherBcast()">📡 Chiếu màn hình</button>
+    <button class="btn btn-blue" onclick="sendToastAll()">📢 Gửi thông báo lớp</button>
+    <button id="btnNet" class="btn btn-orange" onclick="toggleNet()">🌐 Đang khóa Net</button>
+    <button class="btn btn-amber" onclick="sendCmd('lock', 0)">🔒 Khóa toàn bộ</button>
+    <button class="btn btn-green" onclick="sendCmd('unlock', 0)">🔓 Mở toàn bộ</button>
+    <button class="btn btn-blue" onclick="confirmPower('restart')">🔄 Restart hết</button>
+    <button class="btn btn-red" onclick="confirmPower('shutdown')">⏻ Tắt hết máy</button>
+
+    <div class="stat-box">
+      <div style="font-weight:700;margin-bottom:4px;color:#cbd5e1;">Trạng thái phòng:</div>
+      <div class="stat-row"><span style="color:#22c55e;">● Online:</span><b id="stOnline">0</b></div>
+      <div class="stat-row"><span style="color:#94a3b8;">● Offline:</span><b id="stOffline">36</b></div>
+      <div class="stat-row"><span style="color:#f59e0b;">● Đang khóa:</span><b id="stLocked">0</b></div>
+    </div>
+
+    <div class="sec-label">Bố cục & Hệ thống</div>
+    <button id="btnEditLayout" class="btn btn-slate" onclick="toggleEditLayout()">🛠 Sửa bố cục phòng</button>
+    <div id="layoutTools" style="display:none;grid-template-columns:1fr 1fr;gap:4px;">
+      <button class="btn btn-slate" style="padding:5px;font-size:11px;" onclick="addNewDesk()">+ Thêm bàn</button>
+      <button class="btn btn-slate" style="padding:5px;font-size:11px;" onclick="resetDefaultLayout()">↺ Mặc định</button>
+    </div>
+    <button class="btn btn-slate" onclick="syncOta()">🚀 Cập nhật OTA</button>
+    <div style="text-align:center;font-size:10.5px;color:#64748b;margin-top:2px;" id="verLabel">LabManager-CGen v1.0.0</div>
+  </aside>
+
+  <div class="main-wrap">
+    <div class="top-header">
+      <div class="board-banner banner-gv">👨‍🏫 BÀN GIÁO VIÊN</div>
+      <div class="board-banner banner-scr">
+        <span style="flex:1;text-align:center;">🖥 MÀN HÌNH | BẢNG</span>
+        <span id="editBannerHint" style="font-size:11px;color:#fbbf24;">🚪 CỬA RA VÀO</span>
+      </div>
+    </div>
+
+    <div class="desks-container" id="desksContainer"></div>
+  </div>
 
   <div class="modal" id="zoomModal">
     <div class="modal-bar">
       <strong id="zoomTitle">MÁY 01</strong>
-      <div class="toolbar">
-        <button class="primary" onclick="presentZoomedStudent()">Chiếu máy này cho cả lớp</button>
-        <button class="danger" onclick="sendCmd('lock', currentZoomId)">Khóa máy</button>
-        <button class="ok" onclick="sendCmd('unlock', currentZoomId)">Mở khóa</button>
-        <button onclick="closeZoom()">Đóng (ESC)</button>
+      <div style="display:flex;gap:8px;">
+        <button class="btn btn-purple" style="width:auto;" onclick="presentStudent(currentZoomId)">📡 Chiếu máy này cho cả lớp</button>
+        <button class="btn btn-amber" style="width:auto;" onclick="sendCmd('lock', currentZoomId)">🔒 Khóa máy</button>
+        <button class="btn btn-green" style="width:auto;" onclick="sendCmd('unlock', currentZoomId)">🔓 Mở khóa</button>
+        <button class="btn btn-slate" style="width:auto;" onclick="closeZoom()">Đóng (ESC)</button>
       </div>
     </div>
     <div class="modal-body">
@@ -77,32 +211,215 @@
   </div>
 
   <script>
+    const DEFAULT_DESKS = [
+      { id: 'd3', name: 'BÀN 03', slots: [31, 25, 32, 26, 33, 27] },
+      { id: 'd2', name: 'BÀN 02', slots: [19, 13, 20, 14, 21, 15] },
+      { id: 'd1', name: 'BÀN 01', slots: [7, 1, 8, 2, 9, 3] },
+      { id: 'd6', name: 'BÀN 06', slots: [34, 28, 35, 29, 36, 30] },
+      { id: 'd5', name: 'BÀN 05', slots: [22, 16, 23, 17, 24, 18] },
+      { id: 'd4', name: 'BÀN 04', slots: [10, 4, 11, 5, 12, 6] }
+    ];
+
+    let appData = {
+      activeClass: '10A1',
+      desks: JSON.parse(JSON.stringify(DEFAULT_DESKS)),
+      classes: { '10A1': { students: [], seats: {} } }
+    };
+
+    let editMode = false;
     let netLocked = true;
     let teacherBcast = false;
     let studentPresent = 0;
     let currentZoomId = 0;
+    let lastStatus = null;
+    let dragPayload = null;
 
-    const grid = document.getElementById('grid');
-    for (let i = 1; i <= 36; i++) {
-      const card = document.createElement('div');
-      card.className = 'station';
-      card.id = 'st-' + i;
-      card.innerHTML = `
-        <div class="st-head">
-          <span><i class="dot"></i>MÁY ${String(i).padStart(2, '0')}</span>
-          <span id="st-badge-${i}" style="font-size:11px;color:#94a3b8;">Offline</span>
-        </div>
-        <div class="screen-box" onclick="openZoom(${i})">
-          <img id="img-${i}" alt="Màn hình máy ${i}" />
-          <span id="txt-${i}">Chưa kết nối</span>
-        </div>
-        <div class="st-actions">
-          <button onclick="sendCmd('lock', ${i})">Khóa</button>
-          <button onclick="sendCmd('unlock', ${i})">Mở</button>
-          <button onclick="presentStudent(${i})">Chiếu mẫu</button>
-        </div>
-      `;
-      grid.appendChild(card);
+    async function loadAppData() {
+      try {
+        const res = await fetch('/api/sodo');
+        const json = await res.json();
+        if (json && json.classes) {
+          appData = {
+            activeClass: json.activeClass || Object.keys(json.classes)[0] || '10A1',
+            desks: (json.desks && json.desks.length) ? json.desks : JSON.parse(JSON.stringify(DEFAULT_DESKS)),
+            classes: json.classes
+          };
+        }
+      } catch (e) {}
+      renderClassSelector();
+      renderDesks();
+      if (lastStatus) updateStatus(lastStatus);
+    }
+
+    async function saveAppData() {
+      await fetch('/api/sodo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(appData)
+      });
+    }
+
+    function renderClassSelector() {
+      const sel = document.getElementById('activeClassSelect');
+      sel.innerHTML = '';
+      Object.keys(appData.classes).forEach(cls => {
+        const opt = document.createElement('option');
+        opt.value = cls;
+        opt.textContent = 'Lớp: ' + cls;
+        sel.appendChild(opt);
+      });
+      if (appData.classes[appData.activeClass]) sel.value = appData.activeClass;
+    }
+
+    function onSelectActiveClass() {
+      appData.activeClass = document.getElementById('activeClassSelect').value;
+      saveAppData();
+      renderDesks();
+      if (lastStatus) updateStatus(lastStatus);
+    }
+
+    function toggleEditLayout() {
+      editMode = !editMode;
+      const btn = document.getElementById('btnEditLayout');
+      btn.textContent = editMode ? '💾 Lưu bố cục phòng' : '🛠 Sửa bố cục phòng';
+      btn.className = editMode ? 'btn btn-editing' : 'btn btn-slate';
+      document.getElementById('layoutTools').style.display = editMode ? 'grid' : 'none';
+      document.getElementById('editBannerHint').textContent = editMode
+        ? '🖐 Kéo thả ô máy hoặc Bàn để đổi vị trí'
+        : '🚪 CỬA RA VÀO';
+      if (!editMode) saveAppData();
+      renderDesks();
+      if (lastStatus) updateStatus(lastStatus);
+    }
+
+    function addNewDesk() {
+      const name = prompt('Nhập tên bàn mới (VD: BÀN 07):', 'BÀN 0' + (appData.desks.length + 1));
+      if (!name) return;
+      appData.desks.push({ id: 'd' + Date.now(), name: name.trim(), slots: [] });
+      renderDesks();
+    }
+
+    function resetDefaultLayout() {
+      if (!confirm('Khôi phục bố cục mặc định 6 bàn (36 máy)?')) return;
+      appData.desks = JSON.parse(JSON.stringify(DEFAULT_DESKS));
+      renderDesks();
+    }
+
+    function getStudentAtStation(stationId) {
+      const clsObj = appData.classes[appData.activeClass];
+      if (!clsObj || !clsObj.seats) return null;
+      const stUid = clsObj.seats[stationId];
+      if (!stUid) return null;
+      return (clsObj.students || []).find(s => s.id === stUid) || null;
+    }
+
+    function renderDesks() {
+      const container = document.getElementById('desksContainer');
+      container.innerHTML = '';
+
+      appData.desks.forEach((desk, dIdx) => {
+        const group = document.createElement('div');
+        group.className = 'desk-group';
+        if (editMode) {
+          group.draggable = true;
+          group.ondragstart = (e) => {
+            if (e.target !== group) return;
+            dragPayload = { type: 'desk', deskIdx: dIdx };
+          };
+          group.ondragover = (e) => { e.preventDefault(); group.classList.add('drag-over-desk'); };
+          group.ondragleave = () => group.classList.remove('drag-over-desk');
+          group.ondrop = (e) => {
+            e.preventDefault();
+            group.classList.remove('drag-over-desk');
+            if (!dragPayload) return;
+            if (dragPayload.type === 'desk' && dragPayload.deskIdx !== dIdx) {
+              const moved = appData.desks.splice(dragPayload.deskIdx, 1)[0];
+              appData.desks.splice(dIdx, 0, moved);
+              renderDesks();
+            } else if (dragPayload.type === 'pc') {
+              const srcDesk = appData.desks[dragPayload.deskIdx];
+              const pcId = srcDesk.slots.splice(dragPayload.slotIdx, 1)[0];
+              desk.slots.push(pcId);
+              renderDesks();
+            }
+            dragPayload = null;
+          };
+        }
+
+        const titleDiv = document.createElement('div');
+        titleDiv.className = 'desk-title';
+        titleDiv.innerHTML = `<span>${desk.name}</span>`;
+        if (editMode) {
+          const ctrl = document.createElement('span');
+          ctrl.innerHTML = `<button style="padding:1px 6px;font-size:10px;background:#1e293b;color:#fff;border:1px solid #334155;border-radius:4px;cursor:pointer;" onclick="renameDesk(${dIdx})">Sửa tên</button>` +
+            (desk.slots.length === 0 ? ` <button style="padding:1px 6px;font-size:10px;background:#1e293b;color:#ef4444;border:1px solid #334155;border-radius:4px;cursor:pointer;" onclick="removeDesk(${dIdx})">Xóa</button>` : '');
+          titleDiv.appendChild(ctrl);
+        }
+        group.appendChild(titleDiv);
+
+        const slotsGrid = document.createElement('div');
+        slotsGrid.className = 'desk-slots';
+
+        desk.slots.forEach((pcId, sIdx) => {
+          const stu = getStudentAtStation(pcId);
+          const card = document.createElement('div');
+          card.className = 'pc-card' + (stu && stu.watch ? ' watched' : '');
+          card.id = 'st-' + pcId;
+          card.onclick = () => openZoom(pcId);
+
+          if (editMode) {
+            card.draggable = true;
+            card.ondragstart = (e) => {
+              e.stopPropagation();
+              dragPayload = { type: 'pc', deskIdx: dIdx, slotIdx: sIdx };
+            };
+            card.ondragover = (e) => { e.preventDefault(); card.classList.add('drag-over'); };
+            card.ondragleave = () => card.classList.remove('drag-over');
+            card.ondrop = (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              card.classList.remove('drag-over');
+              if (!dragPayload || dragPayload.type !== 'pc') return;
+              const srcDesk = appData.desks[dragPayload.deskIdx];
+              const tmp = srcDesk.slots[dragPayload.slotIdx];
+              srcDesk.slots[dragPayload.slotIdx] = desk.slots[sIdx];
+              desk.slots[sIdx] = tmp;
+              dragPayload = null;
+              renderDesks();
+            };
+          }
+
+          card.innerHTML = `
+            <img class="pc-full-img" id="img-${pcId}" alt="Máy ${pcId}" />
+            <div class="pc-placeholder" id="txt-${pcId}">Chưa bật máy</div>
+            <div class="pc-badge-id"><i class="dot"></i>${String(pcId).padStart(2, '0')}</div>
+            <div class="pc-overlay-btns" onclick="event.stopPropagation()">
+              <button class="ov-btn ov-bcast" title="Chiếu mẫu máy này" onclick="presentStudent(${pcId})">📺</button>
+              <button class="ov-btn ov-msg" title="Gửi tin nhắn riêng" onclick="sendToastOne(${pcId})">💬</button>
+              <button class="ov-btn ov-lock" id="lockbtn-${pcId}" title="Khóa / Mở máy" onclick="toggleOneLock(${pcId})">🔒</button>
+            </div>
+            <div class="pc-overlay-name ${stu ? 'assigned' : ''}" title="${stu ? stu.name : 'Chưa gán'}">
+              ${stu ? (stu.watch ? '⭐ ' : '') + stu.name : 'Chưa gán'}
+            </div>
+          `;
+          slotsGrid.appendChild(card);
+        });
+
+        group.appendChild(slotsGrid);
+        container.appendChild(group);
+      });
+    }
+
+    function renameDesk(idx) {
+      const n = prompt('Tên bàn mới:', appData.desks[idx].name);
+      if (n && n.trim()) {
+        appData.desks[idx].name = n.trim();
+        renderDesks();
+      }
+    }
+    function removeDesk(idx) {
+      appData.desks.splice(idx, 1);
+      renderDesks();
     }
 
     async function sendCmd(action, target = 0, extra = {}) {
@@ -113,33 +430,15 @@
       });
     }
 
-    function toggleNet() {
-      sendCmd('net_lock', 0, { restrict: !netLocked });
+    function toggleOneLock(id) {
+      const card = document.getElementById('st-' + id);
+      const isLocked = card && card.classList.contains('locked');
+      sendCmd(isLocked ? 'unlock' : 'lock', id);
     }
 
-    function toggleTeacherBcast() {
-      if (teacherBcast || studentPresent > 0) {
-        sendCmd('bcast_stop', 0);
-      } else {
-        sendCmd('bcast_teacher_start', 0);
-      }
-    }
-
-    function presentStudent(id) {
-      if (studentPresent === id) {
-        sendCmd('bcast_stop', 0);
-      } else {
-        sendCmd('bcast_student_start', id);
-      }
-    }
-
-    function presentZoomedStudent() {
-      if (currentZoomId > 0) presentStudent(currentZoomId);
-    }
-
-    function changeFps() {
-      const fps = parseInt(document.getElementById('fpsSelect').value, 10);
-      sendCmd('fps', 0, { fps });
+    function sendToastOne(id) {
+      const text = prompt(`Gửi nhắc nhở riêng tới MÁY ${String(id).padStart(2, '0')}:`);
+      if (text && text.trim()) sendCmd('toast', id, { text: text.trim() });
     }
 
     function sendToastAll() {
@@ -147,18 +446,47 @@
       if (text && text.trim()) sendCmd('toast', 0, { text: text.trim() });
     }
 
+    function toggleNet() {
+      sendCmd('net_lock', 0, { restrict: !netLocked });
+    }
+
+    function toggleTeacherBcast() {
+      if (teacherBcast || studentPresent > 0) sendCmd('bcast_stop', 0);
+      else sendCmd('bcast_teacher_start', 0);
+    }
+
+    function presentStudent(id) {
+      if (studentPresent === id) sendCmd('bcast_stop', 0);
+      else sendCmd('bcast_student_start', id);
+    }
+
+    function changeResolution() {
+      const res = parseInt(document.getElementById('resSelect').value, 10);
+      sendCmd('resolution', 0, { height: res });
+    }
+
+    function confirmPower(type) {
+      const label = type === 'restart' ? 'KHỞI ĐỘNG LẠI' : 'TẮT NGUỒN';
+      if (confirm(`Xác nhận ${label} toàn bộ máy học sinh đang kết nối?`)) {
+        sendCmd(type, 0);
+      }
+    }
+
     function syncOta() {
-      if (confirm('Kiểm tra bản cập nhật mới nhất trên GitHub và tự động nâng cấp toàn bộ 36 máy học sinh?')) {
+      if (confirm('Kiểm tra bản cập nhật mới trên GitHub và nâng cấp toàn bộ 36 máy học sinh?')) {
         sendCmd('ota_sync', 0);
-        alert('Đã gửi lệnh kiểm tra và đồng bộ cập nhật OTA!');
+        alert('Đã gửi lệnh đồng bộ cập nhật OTA!');
       }
     }
 
     function openZoom(id) {
+      if (editMode) return;
       currentZoomId = id;
-      document.getElementById('zoomTitle').textContent = 'GIÁM SÁT CHI TIẾT — MÁY ' + String(id).padStart(2, '0');
+      const stu = getStudentAtStation(id);
+      document.getElementById('zoomTitle').textContent =
+        `MÁY ${String(id).padStart(2, '0')}` + (stu ? ` — ${stu.name}` : '');
       const thumb = document.getElementById('img-' + id);
-      if (thumb.src) document.getElementById('zoomImg').src = thumb.src;
+      if (thumb && thumb.src) document.getElementById('zoomImg').src = thumb.src;
       document.getElementById('zoomModal').style.display = 'flex';
       sendCmd('zoom', id);
     }
@@ -168,54 +496,66 @@
       currentZoomId = 0;
       document.getElementById('zoomModal').style.display = 'none';
     }
-
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeZoom(); });
 
     function updateStatus(data) {
+      lastStatus = data;
       netLocked = data.net_locked;
       teacherBcast = data.teacher_bcast;
       studentPresent = data.student_present;
 
       const btnNet = document.getElementById('btnNet');
-      btnNet.textContent = netLocked ? 'Net: Đang khóa (Chỉ Canvas)' : 'Net: Đang mở tự do';
-      btnNet.className = netLocked ? 'danger' : 'ok';
+      btnNet.textContent = netLocked ? '🌐 Đang khóa Net' : '🌐 Đang mở Net';
+      btnNet.className = netLocked ? 'btn btn-orange' : 'btn btn-green';
 
       const btnBcast = document.getElementById('btnBcast');
       if (teacherBcast) {
-        btnBcast.textContent = 'Dừng chiếu màn hình GV';
-        btnBcast.className = 'danger';
+        btnBcast.textContent = '⏹ Dừng chiếu GV';
+        btnBcast.className = 'btn btn-red';
       } else if (studentPresent > 0) {
-        btnBcast.textContent = `Dừng chiếu Máy ${String(studentPresent).padStart(2, '0')}`;
-        btnBcast.className = 'danger';
+        btnBcast.textContent = `⏹ Dừng chiếu Máy ${String(studentPresent).padStart(2, '0')}`;
+        btnBcast.className = 'btn btn-red';
       } else {
-        btnBcast.textContent = 'Chiếu màn hình GV';
-        btnBcast.className = 'primary';
+        btnBcast.textContent = '📡 Chiếu màn hình';
+        btnBcast.className = 'btn btn-purple';
       }
 
-      document.getElementById('verBadge').textContent = 'v' + data.server_version;
-      let online = 0;
+      document.getElementById('verLabel').textContent = 'LabManager-CGen v' + data.server_version;
+      let online = 0, lockedCnt = 0;
+
       for (const st of data.stations) {
         const card = document.getElementById('st-' + st.id);
-        const badge = document.getElementById('st-badge-' + st.id);
         const txt = document.getElementById('txt-' + st.id);
         const img = document.getElementById('img-' + st.id);
+        const lbtn = document.getElementById('lockbtn-' + st.id);
+        if (!card) continue;
 
-        card.className = 'station' + (st.online ? ' online' : '') + (st.locked ? ' locked' : '');
+        const stu = getStudentAtStation(st.id);
+        card.className = 'pc-card' +
+          (st.online ? ' online' : '') +
+          (st.locked ? ' locked' : '') +
+          (stu && stu.watch ? ' watched' : '');
+
+        if (lbtn) lbtn.textContent = st.locked ? '🔓' : '🔒';
+
         if (st.online) {
           online++;
-          badge.textContent = st.locked ? 'ĐANG KHÓA' : ('v' + st.version);
-          badge.style.color = st.locked ? '#ef4444' : '#22c55e';
-          txt.style.display = img.src ? 'none' : 'block';
-          txt.textContent = 'Đang tải hình...';
+          if (st.locked) lockedCnt++;
+          if (txt) {
+            txt.style.display = img.src ? 'none' : 'flex';
+            txt.textContent = st.locked ? 'Đang khóa màn hình' : 'Đang kết nối...';
+          }
         } else {
-          badge.textContent = 'Offline';
-          badge.style.color = '#94a3b8';
-          img.style.display = 'none';
-          txt.style.display = 'block';
-          txt.textContent = 'Chưa kết nối';
+          if (img) img.style.display = 'none';
+          if (txt) {
+            txt.style.display = 'flex';
+            txt.textContent = 'Chưa bật máy';
+          }
         }
       }
-      document.getElementById('onlineCount').textContent = `${online} / 36 Online`;
+      document.getElementById('stOnline').textContent = online;
+      document.getElementById('stOffline').textContent = 36 - online;
+      document.getElementById('stLocked').textContent = lockedCnt;
     }
 
     function connectWs() {
@@ -246,6 +586,8 @@
       };
       ws.onclose = () => setTimeout(connectWs, 1000);
     }
+
+    loadAppData();
     connectWs();
   </script>
 </body>

@@ -1,117 +1,616 @@
-<!-- Giao dien so do lop hoc -->
 <!DOCTYPE html>
 <html lang="vi">
 <head>
   <meta charset="UTF-8" />
-  <title>Sơ đồ lớp học — LabManager-CGen</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Quản Lý Sơ Đồ & Tiến Trình Lớp Học — LabManager-CGen</title>
   <style>
-    body { margin: 0; background: #0f172a; color: #f8fafc; font-family: 'Segoe UI', system-ui, sans-serif; }
-    header { display: flex; justify-content: space-between; align-items: center; padding: 12px 20px; background: #020617; border-bottom: 1px solid #334155; }
-    button, select { background: #1e293b; color: #f8fafc; border: 1px solid #334155; padding: 7px 14px; border-radius: 6px; cursor: pointer; }
-    button.primary { background: #0284c7; border-color: #0284c7; font-weight: 600; }
-    .board { display: grid; grid-template-columns: repeat(6, 1fr); gap: 12px; padding: 20px; }
-    .seat { background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
-    .seat-top { display: flex; justify-content: space-between; font-size: 12px; color: #38bdf8; font-weight: 700; }
-    .seat input { background: #0f172a; border: 1px solid #334155; color: #f8fafc; padding: 5px 8px; border-radius: 4px; font-size: 13px; width: 100%; box-sizing: border-box; }
-    .score-row { display: flex; justify-content: space-between; align-items: center; font-size: 13px; }
-    .score-row button { padding: 2px 8px; }
+    :root {
+      --bg: #f1f5f9; --card: #ffffff; --border: #cbd5e1; --text: #0f172a; --muted: #64748b;
+      --navy: #0c4a6e; --blue: #0284c7; --green: #16a34a; --amber: #f59e0b; --red: #dc2626;
+    }
+    * { box-sizing: border-box; font-family: 'Segoe UI', system-ui, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+
+    /* Header xanh giống bản Python */
+    header {
+      background: #075985; color: #fff; padding: 10px 18px;
+      display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
+    }
+    .nav-pill { display: inline-flex; background: #0c4a6e; padding: 3px; border-radius: 8px; }
+    .nav-pill button { background: transparent; border: none; color: #bae6fd; padding: 6px 12px; border-radius: 6px; font-weight: 600; cursor: pointer; font-size: 13px; }
+    .nav-pill button.active { background: var(--amber); color: #0f172a; }
+
+    .h-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    select, button.hbtn {
+      border: none; border-radius: 6px; padding: 7px 12px; font-size: 13px; font-weight: 600; cursor: pointer;
+    }
+    select { background: #0c4a6e; color: #fff; border: 1px solid #0369a1; }
+    .btn-green { background: var(--green); color: #fff; }
+    .btn-teal { background: #0d9488; color: #fff; }
+    .btn-amber { background: var(--amber); color: #0f172a; }
+    .btn-dark { background: #1e293b; color: #fff; }
+    .btn-red { background: var(--red); color: #fff; }
+
+    /* Thân trang 2 cột */
+    .workspace { flex: 1; display: grid; grid-template-columns: 1fr 370px; overflow: hidden; }
+
+    /* Cột trái: Sơ đồ bàn & ghế */
+    .left-pane { padding: 14px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+    .info-strip {
+      background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px;
+      display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
+    }
+    .team-scores { display: flex; flex-wrap: wrap; gap: 6px; }
+    .team-pill { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 3px 9px; font-size: 12px; font-weight: 700; color: #0369a1; }
+
+    .room-banners { display: grid; grid-template-columns: 260px 1fr; gap: 12px; }
+    .r-ban {
+      background: #0c4a6e; color: #fff; border-radius: 8px; padding: 8px 14px;
+      font-weight: 700; font-size: 13px; text-align: center;
+    }
+    .r-ban-scr { display: flex; justify-content: space-between; align-items: center; }
+    .door-tag { background: var(--amber); color: #0f172a; padding: 2px 8px; border-radius: 5px; font-size: 11px; }
+
+    .desks-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+    .desk-card {
+      background: #e2e8f0; border: 1px solid #cbd5e1; border-radius: 10px; padding: 10px;
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .desk-card.drag-over-desk { border: 2px dashed var(--blue); }
+    .desk-head { display: flex; justify-content: space-between; align-items: center; font-size: 12px; font-weight: 800; color: #0369a1; }
+    .desk-score { background: #0284c7; color: #fff; padding: 2px 8px; border-radius: 5px; font-size: 11px; }
+
+    .seats-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .seat-box {
+      background: #f8fafc; border: 1px dashed #94a3b8; border-radius: 8px; padding: 8px;
+      min-height: 68px; display: flex; flex-direction: column; justify-content: center; align-items: center;
+      text-align: center; cursor: pointer; position: relative; transition: all 0.12s;
+    }
+    .seat-box.filled { background: #ffffff; border: 1px solid #38bdf8; box-shadow: 0 1px 3px rgba(0,0,0,0.06); }
+    .seat-box.watched { border: 2px solid #f59e0b; background: #fffbeb; }
+    .seat-box.drag-over { background: #dbeafe; border: 2px solid #2563eb; transform: scale(1.02); }
+    .seat-pc { font-size: 11px; font-weight: 700; color: #64748b; }
+    .seat-name { font-size: 13px; font-weight: 700; color: #0f172a; margin-top: 2px; }
+    .seat-meta { font-size: 11px; color: #16a34a; font-weight: 700; margin-top: 3px; display: flex; gap: 6px; align-items: center; }
+    .seat-clear {
+      position: absolute; top: 3px; right: 5px; border: none; background: transparent;
+      color: #94a3b8; font-size: 12px; cursor: pointer; padding: 0 3px;
+    }
+    .seat-clear:hover { color: var(--red); }
+
+    /* Cột phải: Danh sách lớp */
+    .right-pane {
+      background: #fff; border-left: 1px solid var(--border); padding: 12px;
+      display: flex; flex-direction: column; gap: 8px; overflow: hidden;
+    }
+    .roster-head { display: flex; justify-content: space-between; align-items: center; }
+    .add-row { display: flex; gap: 6px; }
+    .add-row input {
+      flex: 1; border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px; font-size: 13px;
+    }
+    .roster-table-wrap { flex: 1; overflow-y: auto; border: 1px solid #e2e8f0; border-radius: 8px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th { background: #f8fafc; position: sticky; top: 0; padding: 7px 6px; text-align: left; border-bottom: 1px solid #e2e8f0; color: #475569; }
+    td { padding: 6px; border-bottom: 1px solid #f1f5f9; }
+    tr.stu-row { cursor: grab; }
+    tr.stu-row:hover { background: #f0f9ff; }
+    .tag-unassigned { color: #d97706; font-size: 11px; font-weight: 600; }
+    .tag-seat { color: #0284c7; font-size: 11px; font-weight: 700; }
+
+    /* Widget nổi góc dưới phải: Đồng hồ & Random */
+    .floating-tools {
+      position: fixed; right: 18px; bottom: 16px; background: #1e1b4b; color: #fff;
+      border-radius: 12px; padding: 10px 14px; box-shadow: 0 10px 25px rgba(0,0,0,0.3);
+      display: flex; gap: 12px; align-items: center; z-index: 30;
+    }
+    .timer-display { font-size: 24px; font-weight: 800; font-variant-numeric: tabular-nums; color: #fde047; }
+    .t-btns { display: flex; flex-direction: column; gap: 4px; }
+    .t-btns button { border: none; border-radius: 5px; padding: 4px 10px; font-size: 11px; font-weight: 700; cursor: pointer; }
   </style>
 </head>
 <body>
   <header>
-    <div>
-      <strong>SƠ ĐỒ CHỖ NGỒI & ĐIỂM THI ĐUA (36 MÁY)</strong>
+    <div class="h-group">
+      <div class="nav-pill">
+        <button onclick="location.href='/'">🖥 Phòng máy</button>
+        <button class="active">🪑 Sơ đồ lớp</button>
+      </div>
+      <strong style="font-size:16px;">Quản Lý Sơ Đồ & Tiến Trình Lớp Học</strong>
+      <select id="classSelect" onchange="switchClass()"></select>
+      <button class="hbtn btn-teal" onclick="addClass()">+ Lớp mới</button>
+      <button class="hbtn btn-red" onclick="deleteClass()">🗑 Xóa lớp</button>
     </div>
-    <div style="display:flex;gap:8px;align-items:center;">
-      <select id="classSelect" onchange="renderSeats()">
-        <option value="10A1">Lớp 10A1</option>
-        <option value="11A1">Lớp 11A1</option>
-        <option value="12A1">Lớp 12A1</option>
-      </select>
-      <button onclick="addClass()">+ Thêm lớp</button>
-      <button class="primary" onclick="saveData()">Lưu dữ liệu</button>
-      <button onclick="location.href='/'">Về màn hình giám sát</button>
+    <div class="h-group">
+      <button class="hbtn btn-green" onclick="saveSession()">💾 Lưu buổi học</button>
+      <button class="hbtn btn-teal" onclick="exportExcelCsv()">📊 Báo cáo Excel</button>
+      <button class="hbtn btn-amber" onclick="shuffleSeats()">🔀 Xáo trộn ghế</button>
+      <button class="hbtn btn-dark" onclick="backupJson()">📦 Sao lưu</button>
     </div>
   </header>
 
-  <div class="board" id="board"></div>
+  <div class="workspace">
+    <div class="left-pane">
+      <div class="info-strip">
+        <div>
+          <strong style="font-size:16px;" id="classHeading">Sơ đồ lớp ( Lớp 10A1 )</strong>
+          <span style="font-size:12px;color:#64748b;margin-left:8px;" id="sessionBadge">Lần lưu: 0 buổi</span>
+        </div>
+        <div class="team-scores" id="teamScores"></div>
+        <div style="font-weight:700;font-size:13px;" id="assignedCount">Đã xếp: 0/36</div>
+      </div>
+
+      <div class="room-banners">
+        <div class="r-ban">👨‍🏫 BÀN GIÁO VIÊN</div>
+        <div class="r-ban r-ban-scr">
+          <span style="flex:1;text-align:center;">🖥 MÀN HÌNH | BẢNG</span>
+          <span class="door-tag">🚪 CỬA RA VÀO ➔</span>
+        </div>
+      </div>
+
+      <div class="desks-grid" id="desksGrid"></div>
+    </div>
+
+    <div class="right-pane">
+      <div class="roster-head">
+        <strong>👥 Danh Sách Lớp (Kéo thả vào ghế)</strong>
+        <div style="display:flex;gap:8px;font-size:12px;">
+          <a href="#" onclick="bulkImport();return false;" style="color:#0284c7;font-weight:700;">📋 Nhập nhanh</a>
+          <a href="#" onclick="clearAllStudents();return false;" style="color:#dc2626;font-weight:700;">Xóa HS</a>
+        </div>
+      </div>
+
+      <div class="add-row">
+        <input id="newStuInput" placeholder="Thêm tên học sinh..." onkeydown="if(event.key==='Enter')addOneStudent()" />
+        <button class="hbtn btn-dark" onclick="addOneStudent()">+</button>
+      </div>
+
+      <div class="roster-table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:32px;">STT</th>
+              <th>Họ tên</th>
+              <th style="width:42px;" title="Theo dõi">T.Dõi</th>
+              <th style="width:42px;" title="Chấm vở / Điểm">Điểm</th>
+              <th style="width:32px;">Xóa</th>
+            </tr>
+          </thead>
+          <tbody id="rosterBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="floating-tools">
+    <div>
+      <div style="font-size:10px;color:#a5b4fc;text-transform:uppercase;">Đồng hồ thực hành</div>
+      <div class="timer-display" id="timerText" onclick="setCustomTimer()" style="cursor:pointer;" title="Bấm để chỉnh số phút">05:00</div>
+    </div>
+    <div class="t-btns">
+      <button id="btnTimerToggle" style="background:#f59e0b;color:#0f172a;" onclick="toggleTimer()">▶ Bắt đầu</button>
+      <button style="background:#334155;color:#fff;" onclick="resetTimer()">↺ Reset</button>
+    </div>
+    <div class="t-btns">
+      <button style="background:#7c3aed;color:#fff;" onclick="pickRandomStudent()">🎲 Gọi Random</button>
+      <button style="background:#e11d48;color:#fff;" onclick="spinPenalty()">🎯 Quay hình phạt</button>
+    </div>
+  </div>
 
   <script>
-    let db = { classes: { "10A1": {}, "11A1": {}, "12A1": {} } };
+    const DEFAULT_DESKS = [
+      { id: 'd3', name: 'BÀN 03', slots: [31, 25, 32, 26, 33, 27] },
+      { id: 'd2', name: 'BÀN 02', slots: [19, 13, 20, 14, 21, 15] },
+      { id: 'd1', name: 'BÀN 01', slots: [7, 1, 8, 2, 9, 3] },
+      { id: 'd6', name: 'BÀN 06', slots: [34, 28, 35, 29, 36, 30] },
+      { id: 'd5', name: 'BÀN 05', slots: [22, 16, 23, 17, 24, 18] },
+      { id: 'd4', name: 'BÀN 04', slots: [10, 4, 11, 5, 12, 6] }
+    ];
+
+    let appData = {
+      activeClass: '10A1',
+      desks: JSON.parse(JSON.stringify(DEFAULT_DESKS)),
+      classes: {
+        '10A1': { sessions: 0, students: [], seats: {} }
+      }
+    };
+
+    let dragState = null;
 
     async function loadData() {
-      const res = await fetch('/api/sodo');
-      const json = await res.json();
-      if (json && json.classes) {
-        db = json;
-        const sel = document.getElementById('classSelect');
-        sel.innerHTML = '';
-        Object.keys(db.classes).forEach(cls => {
-          const opt = document.createElement('option');
-          opt.value = cls;
-          opt.textContent = 'Lớp ' + cls;
-          sel.appendChild(opt);
-        });
+      try {
+        const res = await fetch('/api/sodo');
+        const json = await res.json();
+        if (json && json.classes && Object.keys(json.classes).length > 0) {
+          appData = {
+            activeClass: json.activeClass || Object.keys(json.classes)[0],
+            desks: (json.desks && json.desks.length) ? json.desks : JSON.parse(JSON.stringify(DEFAULT_DESKS)),
+            classes: json.classes
+          };
+        }
+      } catch (e) {}
+      renderAll();
+    }
+
+    async function persistData() {
+      await fetch('/api/sodo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(appData)
+      });
+    }
+
+    function curClass() {
+      if (!appData.classes[appData.activeClass]) {
+        appData.classes[appData.activeClass] = { sessions: 0, students: [], seats: {} };
       }
-      renderSeats();
+      const c = appData.classes[appData.activeClass];
+      if (!c.students) c.students = [];
+      if (!c.seats) c.seats = {};
+      if (typeof c.sessions !== 'number') c.sessions = 0;
+      return c;
     }
 
-    function renderSeats() {
-      const cls = document.getElementById('classSelect').value;
-      if (!db.classes[cls]) db.classes[cls] = {};
-      const board = document.getElementById('board');
-      board.innerHTML = '';
-      for (let i = 1; i <= 36; i++) {
-        const st = db.classes[cls][i] || { name: '', score: 0 };
-        const div = document.createElement('div');
-        div.className = 'seat';
-        div.innerHTML = `
-          <div class="seat-top"><span>MÁY ${String(i).padStart(2, '0')}</span><span>Điểm: <b id="sc-${i}">${st.score}</b></span></div>
-          <input placeholder="Họ tên học sinh..." value="${st.name}" onchange="updateName(${i}, this.value)" />
-          <div class="score-row">
-            <button onclick="changeScore(${i}, -1)">-1</button>
-            <button onclick="changeScore(${i}, 1)">+1</button>
-          </div>
-        `;
-        board.appendChild(div);
-      }
-    }
-
-    function updateName(id, val) {
-      const cls = document.getElementById('classSelect').value;
-      if (!db.classes[cls][id]) db.classes[cls][id] = { name: '', score: 0 };
-      db.classes[cls][id].name = val;
-    }
-
-    function changeScore(id, delta) {
-      const cls = document.getElementById('classSelect').value;
-      if (!db.classes[cls][id]) db.classes[cls][id] = { name: '', score: 0 };
-      db.classes[cls][id].score = (db.classes[cls][id].score || 0) + delta;
-      document.getElementById('sc-' + id).textContent = db.classes[cls][id].score;
-    }
-
-    function addClass() {
-      const name = prompt('Nhập tên lớp mới (VD: 10A2):');
-      if (name && name.trim()) {
-        const cls = name.trim();
-        if (!db.classes[cls]) db.classes[cls] = {};
-        const sel = document.getElementById('classSelect');
+    function renderAll() {
+      const sel = document.getElementById('classSelect');
+      sel.innerHTML = '';
+      Object.keys(appData.classes).forEach(cls => {
         const opt = document.createElement('option');
         opt.value = cls;
         opt.textContent = 'Lớp ' + cls;
         sel.appendChild(opt);
-        sel.value = cls;
-        renderSeats();
-      }
+      });
+      sel.value = appData.activeClass;
+
+      const cls = curClass();
+      document.getElementById('classHeading').textContent = `Sơ đồ lớp ( Lớp ${appData.activeClass} )`;
+      document.getElementById('sessionBadge').textContent = `Lần lưu: ${cls.sessions} buổi`;
+
+      renderDesksAndScores();
+      renderRoster();
     }
 
-    async function saveData() {
-      await fetch('/api/sodo', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(db)
+    function renderDesksAndScores() {
+      const cls = curClass();
+      const grid = document.getElementById('desksGrid');
+      const teamScoresEl = document.getElementById('teamScores');
+      grid.innerHTML = '';
+      teamScoresEl.innerHTML = '';
+
+      let totalAssigned = 0;
+
+      appData.desks.forEach((desk, dIdx) => {
+        let deskScore = 0;
+        desk.slots.forEach(pcId => {
+          const stId = cls.seats[pcId];
+          if (stId) {
+            totalAssigned++;
+            const stu = cls.students.find(s => s.id === stId);
+            if (stu) deskScore += (stu.score || 0);
+          }
+        });
+
+        const pill = document.createElement('span');
+        pill.className = 'team-pill';
+        pill.textContent = `${desk.name}: ${deskScore}`;
+        teamScoresEl.appendChild(pill);
+
+        const dCard = document.createElement('div');
+        dCard.className = 'desk-card';
+        dCard.draggable = true;
+        dCard.ondragstart = (e) => {
+          if (e.target !== dCard) return;
+          dragState = { type: 'desk', deskIdx: dIdx };
+        };
+        dCard.ondragover = (e) => { e.preventDefault(); dCard.classList.add('drag-over-desk'); };
+        dCard.ondragleave = () => dCard.classList.remove('drag-over-desk');
+        dCard.ondrop = (e) => {
+          e.preventDefault();
+          dCard.classList.remove('drag-over-desk');
+          if (dragState && dragState.type === 'desk' && dragState.deskIdx !== dIdx) {
+            const moved = appData.desks.splice(dragState.deskIdx, 1)[0];
+            appData.desks.splice(dIdx, 0, moved);
+            dragState = null;
+            persistData();
+            renderDesksAndScores();
+          }
+        };
+
+        dCard.innerHTML = `
+          <div class="desk-head">
+            <span>▦ ${desk.name}</span>
+            <span class="desk-score">Điểm nhóm: ${deskScore}</span>
+          </div>
+        `;
+
+        const sGrid = document.createElement('div');
+        sGrid.className = 'seats-grid';
+
+        desk.slots.forEach(pcId => {
+          const stUid = cls.seats[pcId];
+          const stu = stUid ? cls.students.find(s => s.id === stUid) : null;
+
+          const box = document.createElement('div');
+          box.className = 'seat-box' + (stu ? ' filled' : '') + (stu && stu.watch ? ' watched' : '');
+
+          if (stu) {
+            box.draggable = true;
+            box.ondragstart = (e) => {
+              e.stopPropagation();
+              dragState = { type: 'seat', fromPc: pcId, studentId: stu.id };
+            };
+          }
+
+          box.ondragover = (e) => { e.preventDefault(); box.classList.add('drag-over'); };
+          box.ondragleave = () => box.classList.remove('drag-over');
+          box.ondrop = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            box.classList.remove('drag-over');
+            if (!dragState) return;
+
+            if (dragState.type === 'roster') {
+              // Gỡ học sinh khỏi ghế cũ nếu đã ngồi chỗ khác
+              Object.keys(cls.seats).forEach(k => {
+                if (cls.seats[k] === dragState.studentId) delete cls.seats[k];
+              });
+              cls.seats[pcId] = dragState.studentId;
+            } else if (dragState.type === 'seat' && dragState.fromPc !== pcId) {
+              // Hoán đổi 2 học sinh giữa 2 ghế
+              const targetStu = cls.seats[pcId];
+              cls.seats[pcId] = dragState.studentId;
+              if (targetStu) cls.seats[dragState.fromPc] = targetStu;
+              else delete cls.seats[dragState.fromPc];
+            }
+            dragState = null;
+            persistData();
+            renderAll();
+          };
+
+          if (stu) {
+            box.innerHTML = `
+              <button class="seat-clear" title="Bỏ khỏi ghế" onclick="unassignSeat(${pcId});event.stopPropagation();">✕</button>
+              <div class="seat-pc">Máy ${String(pcId).padStart(2, '0')}</div>
+              <div class="seat-name">${stu.name}</div>
+              <div class="seat-meta">
+                <span>★ ${stu.score || 0}đ</span>
+                <button style="border:none;background:#dcfce7;color:#15803d;border-radius:4px;padding:1px 5px;cursor:pointer;font-weight:700;" onclick="addScore('${stu.id}', 1);event.stopPropagation();">+1</button>
+                <button style="border:none;background:#fee2e2;color:#b91c1c;border-radius:4px;padding:1px 5px;cursor:pointer;font-weight:700;" onclick="addScore('${stu.id}', -1);event.stopPropagation();">-1</button>
+              </div>
+            `;
+          } else {
+            box.innerHTML = `
+              <div class="seat-pc">Máy ${String(pcId).padStart(2, '0')}</div>
+              <div style="font-size:12px;color:#94a3b8;font-style:italic;">Trống</div>
+            `;
+          }
+          sGrid.appendChild(box);
+        });
+
+        dCard.appendChild(sGrid);
+        grid.appendChild(dCard);
       });
-      alert('Đã lưu sơ đồ lớp học!');
+
+      document.getElementById('assignedCount').textContent = `Đã xếp: ${totalAssigned}/36`;
+    }
+
+    function renderRoster() {
+      const cls = curClass();
+      const tbody = document.getElementById('rosterBody');
+      tbody.innerHTML = '';
+
+      // Tạo map ngược studentId -> pcId
+      const stuToPc = {};
+      Object.entries(cls.seats).forEach(([pc, stId]) => { stuToPc[stId] = pc; });
+
+      cls.students.forEach((stu, idx) => {
+        const pc = stuToPc[stu.id];
+        const tr = document.createElement('tr');
+        tr.className = 'stu-row';
+        tr.draggable = true;
+        tr.ondragstart = () => { dragState = { type: 'roster', studentId: stu.id }; };
+
+        tr.innerHTML = `
+          <td>${idx + 1}</td>
+          <td>
+            <div style="font-weight:700;">${stu.name}</div>
+            ${pc ? `<span class="tag-seat">Máy ${String(pc).padStart(2, '0')}</span>` : `<span class="tag-unassigned">(Chưa xếp)</span>`}
+          </td>
+          <td><input type="checkbox" ${stu.watch ? 'checked' : ''} onchange="toggleWatch('${stu.id}', this.checked)" /></td>
+          <td>
+            <button style="border:1px solid #cbd5e1;background:#fff;border-radius:4px;padding:2px 6px;cursor:pointer;font-weight:700;" onclick="addScore('${stu.id}', 1)">
+              ${stu.score || 0}đ +
+            </button>
+          </td>
+          <td><button style="border:none;background:transparent;color:#ef4444;cursor:pointer;" onclick="removeStudent('${stu.id}')">🗑</button></td>
+        `;
+        tbody.appendChild(tr);
+      });
+    }
+
+    function addOneStudent() {
+      const inp = document.getElementById('newStuInput');
+      const name = inp.value.trim();
+      if (!name) return;
+      curClass().students.push({ id: 's_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6), name, score: 0, watch: false });
+      inp.value = '';
+      persistData();
+      renderAll();
+    }
+
+    function bulkImport() {
+      const raw = prompt('Dán danh sách họ tên học sinh từ Excel/Word (mỗi học sinh 1 dòng):');
+      if (!raw) return;
+      const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+      const cls = curClass();
+      lines.forEach((name, i) => {
+        cls.students.push({ id: 's_' + Date.now() + '_' + i, name, score: 0, watch: false });
+      });
+      persistData();
+      renderAll();
+    }
+
+    function clearAllStudents() {
+      if (!confirm('Xóa toàn bộ danh sách học sinh của lớp này?')) return;
+      const cls = curClass();
+      cls.students = [];
+      cls.seats = {};
+      persistData();
+      renderAll();
+    }
+
+    function removeStudent(id) {
+      const cls = curClass();
+      cls.students = cls.students.filter(s => s.id !== id);
+      Object.keys(cls.seats).forEach(k => { if (cls.seats[k] === id) delete cls.seats[k]; });
+      persistData();
+      renderAll();
+    }
+
+    function unassignSeat(pcId) {
+      delete curClass().seats[pcId];
+      persistData();
+      renderAll();
+    }
+
+    function toggleWatch(id, checked) {
+      const stu = curClass().students.find(s => s.id === id);
+      if (stu) stu.watch = checked;
+      persistData();
+      renderDesksAndScores();
+    }
+
+    function addScore(id, delta) {
+      const stu = curClass().students.find(s => s.id === id);
+      if (stu) stu.score = (stu.score || 0) + delta;
+      persistData();
+      renderAll();
+    }
+
+    function shuffleSeats() {
+      const cls = curClass();
+      if (cls.students.length === 0) return alert('Chưa có học sinh trong danh sách!');
+      if (!confirm('Tự động xáo trộn ngẫu nhiên chỗ ngồi cho cả lớp?')) return;
+
+      const allSlots = appData.desks.flatMap(d => d.slots);
+      const shuffledStudents = [...cls.students].sort(() => Math.random() - 0.5);
+      cls.seats = {};
+      shuffledStudents.slice(0, allSlots.length).forEach((stu, i) => {
+        cls.seats[allSlots[i]] = stu.id;
+      });
+      persistData();
+      renderAll();
+    }
+
+    function switchClass() {
+      appData.activeClass = document.getElementById('classSelect').value;
+      persistData();
+      renderAll();
+    }
+
+    function addClass() {
+      const name = prompt('Nhập tên lớp mới (VD: 11A2):');
+      if (!name || !name.trim()) return;
+      const cls = name.trim();
+      if (!appData.classes[cls]) appData.classes[cls] = { sessions: 0, students: [], seats: {} };
+      appData.activeClass = cls;
+      persistData();
+      renderAll();
+    }
+
+    function deleteClass() {
+      const keys = Object.keys(appData.classes);
+      if (keys.length <= 1) return alert('Cần giữ lại ít nhất 1 lớp!');
+      if (!confirm(`Xóa dữ liệu lớp ${appData.activeClass}?`)) return;
+      delete appData.classes[appData.activeClass];
+      appData.activeClass = Object.keys(appData.classes)[0];
+      persistData();
+      renderAll();
+    }
+
+    async function saveSession() {
+      const cls = curClass();
+      cls.sessions = (cls.sessions || 0) + 1;
+      await persistData();
+      renderAll();
+      alert(`Đã lưu tiến trình buổi học thứ ${cls.sessions} của lớp ${appData.activeClass}!`);
+    }
+
+    function exportExcelCsv() {
+      const cls = curClass();
+      const stuToPc = {};
+      Object.entries(cls.seats).forEach(([pc, stId]) => { stuToPc[stId] = pc; });
+      let csv = '\uFEFFSTT,Ho va ten,Vi tri may,Diem thi dua,Theo doi\n';
+      cls.students.forEach((s, i) => {
+        csv += `${i + 1},"${s.name}",${stuToPc[s.id] || 'Chua xep'},${s.score || 0},${s.watch ? 'Co' : ''}\n`;
+      });
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `BaoCao_${appData.activeClass}.csv`;
+      a.click();
+    }
+
+    function backupJson() {
+      const blob = new Blob([JSON.stringify(appData, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `LabManager_SoDo_Backup.json`;
+      a.click();
+    }
+
+    // --- Đồng hồ đếm ngược & Gọi Random ---
+    let timerSeconds = 300;
+    let timerHandle = null;
+
+    function updateTimerUi() {
+      const m = String(Math.floor(timerSeconds / 60)).padStart(2, '0');
+      const s = String(timerSeconds % 60).padStart(2, '0');
+      document.getElementById('timerText').textContent = `${m}:${s}`;
+    }
+    function setCustomTimer() {
+      const mins = parseInt(prompt('Nhập số phút thực hành:', '5'), 10);
+      if (mins > 0) { timerSeconds = mins * 60; updateTimerUi(); }
+    }
+    function toggleTimer() {
+      const btn = document.getElementById('btnTimerToggle');
+      if (timerHandle) {
+        clearInterval(timerHandle);
+        timerHandle = null;
+        btn.textContent = '▶ Tiếp tục';
+      } else {
+        btn.textContent = '⏸ Tạm dừng';
+        timerHandle = setInterval(() => {
+          if (timerSeconds > 0) { timerSeconds--; updateTimerUi(); }
+          else { clearInterval(timerHandle); timerHandle = null; alert('⏰ Hết giờ thực hành!'); }
+        }, 1000);
+      }
+    }
+    function resetTimer() {
+      if (timerHandle) { clearInterval(timerHandle); timerHandle = null; }
+      document.getElementById('btnTimerToggle').textContent = '▶ Bắt đầu';
+      timerSeconds = 300;
+      updateTimerUi();
+    }
+
+    function pickRandomStudent() {
+      const cls = curClass();
+      if (cls.students.length === 0) return alert('Chưa có học sinh trong lớp!');
+      const chosen = cls.students[Math.floor(Math.random() * cls.students.length)];
+      const pc = Object.keys(cls.seats).find(k => cls.seats[k] === chosen.id);
+      alert(`🎲 XIN CHÚC MỪNG BẠN ĐƯỢC CHỌN:\n\n👉 ${chosen.name.toUpperCase()}` + (pc ? ` (Máy ${pc})` : ''));
+    }
+
+    function spinPenalty() {
+      const list = [
+        'Hát một đoạn bài hát vui cho cả lớp nghe 🎤',
+        'Đứng lên vươn vai và hít thở sâu 3 lần 🧘',
+        'Giải thích lại 1 bước thực hành vừa làm cho cả lớp 💡',
+        'Được miễn phạt — May mắn lần sau! 🍀',
+        'Trực nhật lau bảng / kiểm tra tắt máy cuối giờ 🧹'
+      ];
+      const item = list[Math.floor(Math.random() * list.length)];
+      alert(`🎯 KẾT QUẢ VÒNG QUAY:\n\n👉 ${item}`);
     }
 
     loadData();
