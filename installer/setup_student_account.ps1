@@ -1,9 +1,18 @@
-# Script chuan hoa tai khoan admin + Standard User HocSinh
 param(
   [string]$AdminPassword = "Admin@Lab2026"
 )
 
 $ErrorActionPreference = 'SilentlyContinue'
+
+# 0. Dọn sạch bản LabManager Python cũ (Service, Task Scheduler, tiến trình chạy ngầm và thư mục cũ)
+sc.exe stop LabManagerService | Out-Null
+sc.exe delete LabManagerService | Out-Null
+sc.exe stop LabManagerAgent | Out-Null
+sc.exe delete LabManagerAgent | Out-Null
+schtasks /delete /tn "LabManager*" /f | Out-Null
+
+Get-Process python, pythonw -ErrorAction SilentlyContinue | Stop-Process -Force
+Remove-Item -Path "C:\LabManager", "C:\Program Files\LabManager" -Recurse -Force -ErrorAction SilentlyContinue
 
 # 1. Đặt mật khẩu mạnh cho tài khoản admin hiện tại
 $secAdminPass = ConvertTo-SecureString $AdminPassword -AsPlainText -Force
