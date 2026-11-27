@@ -1,0 +1,5 @@
+{
+  "app": "LabManager",
+  "version": "1.0.0",
+  "release_notes": "Khoi tao kien truc C++17 Native (Service SYSTEM + Agent + Server + Inno Setup)"
+}

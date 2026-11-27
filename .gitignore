@@ -1,0 +1,16 @@
+# Build & IDE
+build/
+out/
+.vs/
+.vscode/
+*.exe
+*.obj
+*.pdb
+*.ilk
+*.lib
+*.exp
+
+# Release & Secrets
+installer/Output/
+deploy/release/
+lab_secrets.json
