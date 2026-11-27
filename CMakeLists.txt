@@ -18,7 +18,7 @@ add_library(lm_common STATIC
   common/win_security.cpp
 )
 target_include_directories(lm_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(lm_common PUBLIC ws2_32 crypt32 advapi32)
+target_link_libraries(lm_common PUBLIC ws2_32 crypt32 advapi32 wininet)
 
 # 1. Windows Service chạy ngầm quyền SYSTEM (lab_service.exe)
 add_executable(lab_service
