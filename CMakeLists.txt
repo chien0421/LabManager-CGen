@@ -38,6 +38,7 @@ target_link_libraries(lab_agent PRIVATE lm_common gdiplus d3d11 dxgi winhttp)
 # 3. Server điều khiển trên máy Giáo viên (lab_server.exe)
 add_executable(lab_server
   server/lab_server.cpp
+  agent/screen_stream.cpp
 )
 target_link_libraries(lab_server PRIVATE lm_common gdiplus winhttp)
 add_custom_command(TARGET lab_server POST_BUILD

@@ -1,1 +1,120 @@
 <!-- Giao dien so do lop hoc -->
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>Sơ đồ lớp học — LabManager-CGen</title>
+  <style>
+    body { margin: 0; background: #0f172a; color: #f8fafc; font-family: 'Segoe UI', system-ui, sans-serif; }
+    header { display: flex; justify-content: space-between; align-items: center; padding: 12px 20px; background: #020617; border-bottom: 1px solid #334155; }
+    button, select { background: #1e293b; color: #f8fafc; border: 1px solid #334155; padding: 7px 14px; border-radius: 6px; cursor: pointer; }
+    button.primary { background: #0284c7; border-color: #0284c7; font-weight: 600; }
+    .board { display: grid; grid-template-columns: repeat(6, 1fr); gap: 12px; padding: 20px; }
+    .seat { background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+    .seat-top { display: flex; justify-content: space-between; font-size: 12px; color: #38bdf8; font-weight: 700; }
+    .seat input { background: #0f172a; border: 1px solid #334155; color: #f8fafc; padding: 5px 8px; border-radius: 4px; font-size: 13px; width: 100%; box-sizing: border-box; }
+    .score-row { display: flex; justify-content: space-between; align-items: center; font-size: 13px; }
+    .score-row button { padding: 2px 8px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <strong>SƠ ĐỒ CHỖ NGỒI & ĐIỂM THI ĐUA (36 MÁY)</strong>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;">
+      <select id="classSelect" onchange="renderSeats()">
+        <option value="10A1">Lớp 10A1</option>
+        <option value="11A1">Lớp 11A1</option>
+        <option value="12A1">Lớp 12A1</option>
+      </select>
+      <button onclick="addClass()">+ Thêm lớp</button>
+      <button class="primary" onclick="saveData()">Lưu dữ liệu</button>
+      <button onclick="location.href='/'">Về màn hình giám sát</button>
+    </div>
+  </header>
+
+  <div class="board" id="board"></div>
+
+  <script>
+    let db = { classes: { "10A1": {}, "11A1": {}, "12A1": {} } };
+
+    async function loadData() {
+      const res = await fetch('/api/sodo');
+      const json = await res.json();
+      if (json && json.classes) {
+        db = json;
+        const sel = document.getElementById('classSelect');
+        sel.innerHTML = '';
+        Object.keys(db.classes).forEach(cls => {
+          const opt = document.createElement('option');
+          opt.value = cls;
+          opt.textContent = 'Lớp ' + cls;
+          sel.appendChild(opt);
+        });
+      }
+      renderSeats();
+    }
+
+    function renderSeats() {
+      const cls = document.getElementById('classSelect').value;
+      if (!db.classes[cls]) db.classes[cls] = {};
+      const board = document.getElementById('board');
+      board.innerHTML = '';
+      for (let i = 1; i <= 36; i++) {
+        const st = db.classes[cls][i] || { name: '', score: 0 };
+        const div = document.createElement('div');
+        div.className = 'seat';
+        div.innerHTML = `
+          <div class="seat-top"><span>MÁY ${String(i).padStart(2, '0')}</span><span>Điểm: <b id="sc-${i}">${st.score}</b></span></div>
+          <input placeholder="Họ tên học sinh..." value="${st.name}" onchange="updateName(${i}, this.value)" />
+          <div class="score-row">
+            <button onclick="changeScore(${i}, -1)">-1</button>
+            <button onclick="changeScore(${i}, 1)">+1</button>
+          </div>
+        `;
+        board.appendChild(div);
+      }
+    }
+
+    function updateName(id, val) {
+      const cls = document.getElementById('classSelect').value;
+      if (!db.classes[cls][id]) db.classes[cls][id] = { name: '', score: 0 };
+      db.classes[cls][id].name = val;
+    }
+
+    function changeScore(id, delta) {
+      const cls = document.getElementById('classSelect').value;
+      if (!db.classes[cls][id]) db.classes[cls][id] = { name: '', score: 0 };
+      db.classes[cls][id].score = (db.classes[cls][id].score || 0) + delta;
+      document.getElementById('sc-' + id).textContent = db.classes[cls][id].score;
+    }
+
+    function addClass() {
+      const name = prompt('Nhập tên lớp mới (VD: 10A2):');
+      if (name && name.trim()) {
+        const cls = name.trim();
+        if (!db.classes[cls]) db.classes[cls] = {};
+        const sel = document.getElementById('classSelect');
+        const opt = document.createElement('option');
+        opt.value = cls;
+        opt.textContent = 'Lớp ' + cls;
+        sel.appendChild(opt);
+        sel.value = cls;
+        renderSeats();
+      }
+    }
+
+    async function saveData() {
+      await fetch('/api/sodo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(db)
+      });
+      alert('Đã lưu sơ đồ lớp học!');
+    }
+
+    loadData();
+  </script>
+</body>
+</html>
