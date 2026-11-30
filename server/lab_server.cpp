@@ -602,17 +602,24 @@ void HandleClientConnection(SOCKET clientSock, std::string clientIp) {
     SendHttpResponse(clientSock, 200, "text/html; charset=utf-8", html);
   } else if (path == "/pac/block") {
     std::string pac =
-        "function FindProxyForURL(url, host) {\n"
-        "  if (isPlainHostName(host) || shExpMatch(host, '*.local') ||\n"
-        "      isInNet(host, '10.0.0.0', '255.0.0.0') ||\n"
-        "      isInNet(host, '172.16.0.0', '255.240.0.0') ||\n"
-        "      isInNet(host, '192.168.0.0', '255.255.0.0') ||\n"
-        "      shExpMatch(host, '*instructure.com') ||\n"
-        "      shExpMatch(host, '*vinschool.edu.vn')) {\n"
-        "    return 'DIRECT';\n"
-        "  }\n"
-        "  return 'PROXY 127.0.0.1:9';\n"
-        "}\n";
+    "function FindProxyForURL(url, host) {\n"
+    "  if (isPlainHostName(host) ||\n"
+    "      shExpMatch(host, \"10.*\") ||\n"
+    "      shExpMatch(host, \"192.168.*\") ||\n"
+    "      shExpMatch(host, \"172.16.*\") ||\n"
+    "      dnsDomainIs(host, \".instructure.com\") ||\n"
+    "      shExpMatch(host, \"*.instructure.com\") ||\n"
+    "      shExpMatch(host, \"*.instructuremedia.com\") ||\n"
+    "      shExpMatch(host, \"*.inscloudgate.net\") ||\n"
+    "      shExpMatch(host, \"*.cloudfront.net\") ||\n"
+    "      shExpMatch(host, \"*.canvas-user-content.com\") ||\n"
+    "      shExpMatch(host, \"*.amazonaws.com\") ||\n"
+    "      shExpMatch(host, \"*.gstatic.com\") ||\n"
+    "      shExpMatch(host, \"*.googleapis.com\")) {\n"
+    "    return \"DIRECT\";\n"
+    "  }\n"
+    "  return \"PROXY 127.0.0.1:65535\";\n"
+    "}\n";
     SendHttpResponse(clientSock, 200, "application/x-ns-proxy-autoconfig", pac);
   } else if (path == "/pac/open") {
     std::string pac = "function FindProxyForURL(url, host) { return 'DIRECT'; }\n";
