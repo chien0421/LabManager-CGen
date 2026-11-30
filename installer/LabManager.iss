@@ -33,7 +33,7 @@ Name: "student"; Description: "Cai dat cho May Hoc Sinh (chay ngam SYSTEM, tu do
 Name: "teacher"; Description: "Cai dat cho May Giao Vien (mo cong 8000/8888, giao dien quan ly 36 may)"; Types: teacher; Flags: exclusive
 
 [Tasks]
-Name: "setup_hs_user"; Description: "Tu dong tao tai khoan Standard User 'HocSinh' & dat mat khau 'admin'"; Components: student; Flags: unchecked
+Name: "setup_hs_user"; Description: "Tu dong tao tai khoan Standard User 'HocSinh' & dat mat khau 'admin'"; Components: student
 Name: "teacher_autostart"; Description: "Tu dong chay LabManager Server khi khoi dong Windows"; Components: teacher
 
 [Files]
@@ -73,13 +73,24 @@ Filename: "netsh.exe"; Parameters: "advfirewall firewall add rule name=""LabMana
 Filename: "{app}\lab_server.exe"; Description: "Khoi chay LabManager Server ngay bay gio"; Components: teacher; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
-Filename: "sc.exe"; Parameters: "stop LabManagerService"; Components: student; Flags: runhidden waituntilterminated
-Filename: "sc.exe"; Parameters: "delete LabManagerService"; Components: student; Flags: runhidden waituntilterminated
+Filename: "sc.exe"; Parameters: "stop LabManagerService"; Components: student; RunOnceId: "StopLabService"; Flags: runhidden waituntilterminated
+Filename: "sc.exe"; Parameters: "delete LabManagerService"; Components: student; RunOnceId: "DelLabService"; Flags: runhidden waituntilterminated
 
 [Code]
 var
   StudentPage: TInputQueryWizardPage;
   AdminPassPage: TInputQueryWizardPage;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  Exec('sc.exe', 'stop LabManagerService', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /IM lab_service.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /IM lab_agent.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /IM lab_server.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Result := '';
+end;
 
 function DetectDefaultStationId(): String;
 var

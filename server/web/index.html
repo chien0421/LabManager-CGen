@@ -13,7 +13,6 @@
     * { box-sizing: border-box; font-family: 'Segoe UI', system-ui, sans-serif; }
     body { margin: 0; background: var(--bg); color: var(--text); display: flex; height: 100vh; overflow: hidden; }
 
-    /* Thanh công cụ bên trái */
     aside {
       width: 220px; background: var(--panel); border-right: 1px solid var(--border);
       padding: 10px; display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; overflow-y: auto;
@@ -45,7 +44,6 @@
     .stat-box { background: #080d1a; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12px; margin-top: 2px; }
     .stat-row { display: flex; justify-content: space-between; margin: 3px 0; }
 
-    /* Khu vực chính bên phải */
     .main-wrap { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
     .top-header {
       display: grid; grid-template-columns: 280px 1fr; gap: 10px; padding: 8px 14px;
@@ -58,7 +56,6 @@
     .banner-gv { color: #fbbf24; }
     .banner-scr { color: #38bdf8; display: flex; justify-content: space-between; align-items: center; }
 
-    /* Lưới cụm Bàn tối ưu chiều dọc */
     .desks-container {
       flex: 1; overflow-y: auto; padding: 10px 14px;
       display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; align-content: start;
@@ -74,7 +71,6 @@
     }
     .desk-slots { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
 
-    /* Ô máy tính Full màn hình + Overlay mờ giống mẫu Python */
     .pc-card {
       position: relative; aspect-ratio: 16 / 10; background: #070c18;
       border: 1px solid #1e293b; border-radius: 9px; overflow: hidden;
@@ -87,7 +83,6 @@
     .pc-card[draggable="true"] { cursor: grab; border-style: dashed; border-color: #f97316; }
     .pc-card.drag-over { outline: 2px solid #38bdf8; }
 
-    /* Ảnh màn hình tràn 100% ô */
     .pc-full-img {
       position: absolute; inset: 0; width: 100%; height: 100%;
       object-fit: cover; display: none; z-index: 1;
@@ -97,7 +92,6 @@
       font-size: 11px; font-style: italic; color: #475569; z-index: 1; pointer-events: none;
     }
 
-    /* Pill số hiệu máy nổi mờ góc trên trái */
     .pc-badge-id {
       position: absolute; top: 6px; left: 6px; z-index: 3;
       background: rgba(10, 15, 28, 0.72); backdrop-filter: blur(6px);
@@ -108,7 +102,6 @@
     .dot { width: 7px; height: 7px; border-radius: 50%; background: #475569; }
     .online .dot { background: #22c55e; box-shadow: 0 0 6px #22c55e; }
 
-    /* Cụm nút thao tác nổi mờ góc trên phải */
     .pc-overlay-btns {
       position: absolute; top: 6px; right: 6px; z-index: 4;
       display: flex; gap: 4px; opacity: 0.82; transition: opacity 0.15s;
@@ -126,7 +119,6 @@
     .ov-lock { background: rgba(217, 119, 6, 0.55); }
     .ov-lock:hover { background: rgba(217, 119, 6, 0.95); }
 
-    /* Nhãn tên học sinh nổi mờ ở mép dưới */
     .pc-overlay-name {
       position: absolute; left: 0; right: 0; bottom: 0; z-index: 3;
       padding: 4px 8px; text-align: center; font-size: 11px; font-style: italic; color: #64748b;
@@ -135,7 +127,6 @@
     }
     .pc-overlay-name.assigned { font-style: normal; font-weight: 600; color: #f1f5f9; }
 
-    /* Modal phóng to */
     .modal { position: fixed; inset: 0; background: rgba(2, 6, 23, 0.92); display: none; flex-direction: column; z-index: 50; }
     .modal-bar { display: flex; justify-content: space-between; align-items: center; padding: 10px 20px; background: #0f172a; border-bottom: 1px solid #1e293b; }
     .modal-body { flex: 1; display: flex; align-items: center; justify-content: center; padding: 12px; }

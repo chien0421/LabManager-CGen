@@ -71,7 +71,6 @@ void PostUiCommand(UiCommand* cmd) {
   }
 }
 
-// Gửi yêu cầu đặc quyền tới lab_service.exe (chạy quyền SYSTEM) qua Named Pipe
 bool SendServicePipeRequest(const std::string& jsonReq) {
   HANDLE hPipe = CreateFileW(lm::kServicePipeName, GENERIC_READ | GENERIC_WRITE, 0,
                              nullptr, OPEN_EXISTING, 0, nullptr);
@@ -91,7 +90,6 @@ bool SendServicePipeRequest(const std::string& jsonReq) {
   return std::string(resp, bytesRead).find("\"ok\":true") != std::string::npos;
 }
 
-// Gửi khung dữ liệu qua WebSocket (an toàn đa luồng)
 bool WsSendMessage(WINHTTP_WEB_SOCKET_BUFFER_TYPE type, const void* data, DWORD len) {
   std::lock_guard<std::mutex> lock(g_wsSendMutex);
   if (!g_hWebSocket || !g_wsConnected.load()) return false;
@@ -110,7 +108,6 @@ void WsSendBinary(const std::vector<uint8_t>& bin) {
                 bin.data(), static_cast<DWORD>(bin.size()));
 }
 
-// Tải file lab_agent.exe mới từ máy Giáo viên và yêu cầu Service thay thế nóng
 void DownloadAndApplyOta(const std::string& urlPath, const std::string& sha256,
                          const std::string& newVersion) {
   std::wstring wHost = lm::Utf8ToWide(g_resolvedServerIp);
@@ -216,7 +213,6 @@ void HandleServerTextCommand(const std::string& msg) {
   }
 }
 
-// Luồng chụp màn hình gửi lên Server (lưới 36 máy, phóng to, hoặc chiếu mẫu theo độ phân giải)
 void ScreenCaptureLoop() {
   while (!g_stop.load()) {
     if (g_wsConnected.load()) {
@@ -245,7 +241,6 @@ void ScreenCaptureLoop() {
   }
 }
 
-// Luồng duy trì kết nối WebSocket bền bỉ tới máy Giáo viên
 void NetworkLoop() {
   while (!g_stop.load()) {
     lm::DiscoveredServer disc = lm::DiscoverServerUdp(lm::kDiscoveryPort, 1500);

@@ -72,7 +72,6 @@ std::string g_authToken;
 std::string g_latestAvailableVersion = kCurrentServerVersion;
 std::string g_otaAgentSha256;
 
-// --- Tiện ích Base64 & SHA-1 phục vụ WebSocket Handshake RFC 6455 ---
 std::string Base64Encode(const uint8_t* data, size_t len) {
   static const char kTable[] =
       "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -133,7 +132,6 @@ bool RecvAll(SOCKET s, void* buf, size_t len) {
   return true;
 }
 
-// Gửi khung WebSocket (opcode 0x01 = Text, 0x02 = Binary)
 bool WsSendFrame(SOCKET s, uint8_t opcode, const void* payload, size_t len) {
   if (s == INVALID_SOCKET) return false;
   std::vector<uint8_t> header;
@@ -232,7 +230,6 @@ std::string BuildStatusJson() {
   return oss.str();
 }
 
-// --- Kiểm tra & tải gói cập nhật OTA từ GitHub Releases về thư mục updates/ ---
 std::string HttpGetString(const wchar_t* host, const wchar_t* path) {
   std::string result;
   HINTERNET hSession = WinHttpOpen(L"LabManager-Server-OTA/1.0",
@@ -322,7 +319,6 @@ bool DownloadLatestAgentFromGithub(std::string& outSha256, std::string& outVersi
   return ok;
 }
 
-// --- Luồng phát UDP Discovery & Luồng chiếu màn hình Giáo viên ---
 void DiscoveryThread() {
   while (!g_stopServer.load()) {
     lm::BroadcastServerPresence(kServerPort, lm::kDiscoveryPort);
@@ -349,7 +345,6 @@ void TeacherBroadcastThread() {
   }
 }
 
-// --- Xử lý vòng lặp WebSocket cho máy Học sinh ---
 void HandleStationWebSocket(SOCKET sock, int stationId, const std::string& clientIp) {
   {
     std::lock_guard<std::mutex> lock(g_stations[stationId].sendMutex);
@@ -458,7 +453,6 @@ void HandleStationWebSocket(SOCKET sock, int stationId, const std::string& clien
   NotifyDashboardsText(BuildStatusJson());
 }
 
-// --- Xử lý vòng lặp WebSocket cho trình duyệt Giáo viên ---
 void HandleDashboardWebSocket(SOCKET sock) {
   {
     std::lock_guard<std::mutex> lock(g_dashMutex);
@@ -502,7 +496,6 @@ void HandleDashboardWebSocket(SOCKET sock) {
   closesocket(sock);
 }
 
-// --- Phục vụ tệp tĩnh & REST API điều khiển ---
 std::string ReadFileBytes(const std::wstring& path) {
   std::ifstream ifs(path, std::ios::binary);
   if (!ifs) return "";
@@ -573,7 +566,6 @@ void HandleClientConnection(SOCKET clientSock, std::string clientIp) {
     }
   }
 
-  // 1. Nâng cấp kết nối WebSocket (/ws/dashboard hoặc /ws/<1..36>)
   if (headers.count("sec-websocket-key")) {
     std::string acceptKey = ComputeWebSocketAccept(headers["sec-websocket-key"]);
     std::string hs =
@@ -600,7 +592,6 @@ void HandleClientConnection(SOCKET clientSock, std::string clientIp) {
 
   std::wstring exeDir = lm::GetCurrentExecutableDir();
 
-  // 2. Giao diện Web Dashboard & Sơ đồ lớp
   if (path == "/" || path == "/index.html") {
     std::string html = ReadFileBytes(exeDir + L"\\web\\index.html");
     if (html.empty()) html = "<h1>LabManager-CGen Server Ready</h1><p>Missing web/index.html</p>";

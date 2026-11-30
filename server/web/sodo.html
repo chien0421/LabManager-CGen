@@ -12,7 +12,6 @@
     * { box-sizing: border-box; font-family: 'Segoe UI', system-ui, sans-serif; }
     body { margin: 0; background: var(--bg); color: var(--text); display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
 
-    /* Header xanh giống bản Python */
     header {
       background: #075985; color: #fff; padding: 10px 18px;
       display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
@@ -32,10 +31,8 @@
     .btn-dark { background: #1e293b; color: #fff; }
     .btn-red { background: var(--red); color: #fff; }
 
-    /* Thân trang 2 cột */
     .workspace { flex: 1; display: grid; grid-template-columns: 1fr 370px; overflow: hidden; }
 
-    /* Cột trái: Sơ đồ bàn & ghế */
     .left-pane { padding: 14px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
     .info-strip {
       background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px;
@@ -79,7 +76,6 @@
     }
     .seat-clear:hover { color: var(--red); }
 
-    /* Cột phải: Danh sách lớp */
     .right-pane {
       background: #fff; border-left: 1px solid var(--border); padding: 12px;
       display: flex; flex-direction: column; gap: 8px; overflow: hidden;
@@ -98,7 +94,6 @@
     .tag-unassigned { color: #d97706; font-size: 11px; font-weight: 600; }
     .tag-seat { color: #0284c7; font-size: 11px; font-weight: 700; }
 
-    /* Widget nổi góc dưới phải: Đồng hồ & Random */
     .floating-tools {
       position: fixed; right: 18px; bottom: 16px; background: #1e1b4b; color: #fff;
       border-radius: 12px; padding: 10px 14px; box-shadow: 0 10px 25px rgba(0,0,0,0.3);
@@ -350,13 +345,11 @@
             if (!dragState) return;
 
             if (dragState.type === 'roster') {
-              // Gỡ học sinh khỏi ghế cũ nếu đã ngồi chỗ khác
               Object.keys(cls.seats).forEach(k => {
                 if (cls.seats[k] === dragState.studentId) delete cls.seats[k];
               });
               cls.seats[pcId] = dragState.studentId;
             } else if (dragState.type === 'seat' && dragState.fromPc !== pcId) {
-              // Hoán đổi 2 học sinh giữa 2 ghế
               const targetStu = cls.seats[pcId];
               cls.seats[pcId] = dragState.studentId;
               if (targetStu) cls.seats[dragState.fromPc] = targetStu;
@@ -399,7 +392,6 @@
       const tbody = document.getElementById('rosterBody');
       tbody.innerHTML = '';
 
-      // Tạo map ngược studentId -> pcId
       const stuToPc = {};
       Object.entries(cls.seats).forEach(([pc, stId]) => { stuToPc[stId] = pc; });
 
@@ -559,7 +551,6 @@
       a.click();
     }
 
-    // --- Đồng hồ đếm ngược & Gọi Random ---
     let timerSeconds = 300;
     let timerHandle = null;
 
