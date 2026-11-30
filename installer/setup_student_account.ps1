@@ -158,3 +158,27 @@ git commit -m "docs: cap nhat day du huong dan trien khai va khac phuc su co"
 git push origin main
 ```
 *(Sau khi push xong, truy cập trang **Releases** trên GitHub để tải đè tệp `D:\LabManager-CGen\installer\Output\LabManager_Setup.exe` mới nhất lên bản phát hành `latest`).*
+# === DON RAC CU & DAT LICH RESET PROFILE ADMIN KHI REBOOT ===
+Get-Process -Name "python","pythonw","nssm","wscript" -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-ScheduledTask | Where-Object { $_.TaskName -match "Lab|Client|Agent|Python" -and $_.TaskPath -notmatch "Microsoft" } | Unregister-ScheduledTask -Confirm:$false
+Remove-Item "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Startup\*.vbs" -Force -ErrorAction SilentlyContinue
+Remove-Item "HKLM:\SOFTWARE\Policies\Google\Chrome" -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item "HKLM:\SOFTWARE\Policies\Microsoft\Edge" -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item "HKLM:\SOFTWARE\WOW6432Node\Policies\Google\Chrome" -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item "HKLM:\SOFTWARE\WOW6432Node\Policies\Microsoft\Edge" -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item "HKLM:\SYSTEM\CurrentControlSet\Services\iphlpsvc\Parameters\ProxyMgr" -Recurse -Force -ErrorAction SilentlyContinue
+
+# Tao thu muc D:\BaiTapTinHoc cho HocSinh luu bai
+New-Item -Path "D:\BaiTapTinHoc" -ItemType Directory -Force | Out-Null
+icacls "D:\BaiTapTinHoc" /grant "Users:(OI)(CI)M" /T | Out-Null
+
+# Dat lich tu dong xoa sach du lieu cu cua tai khoan 'admin' ngay khi khoi dong lai
+$resetScriptPath = "C:\ProgramData\LabManager_ResetAdmin.ps1"
+$resetLines = @(
+    'Start-Sleep -Seconds 5',
+    'Get-CimInstance -ClassName Win32_UserProfile | Where-Object { $_.LocalPath -like "*\admin" } | Remove-CimInstance -ErrorAction SilentlyContinue',
+    'Remove-Item "C:\ProgramData\LabManager_ResetAdmin.ps1" -Force -ErrorAction SilentlyContinue'
+)
+Set-Content -Path $resetScriptPath -Value $resetLines -Encoding UTF8
+
+New-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce" -Name "ResetAdminProfileOnce" -Value "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$resetScriptPath`"" -PropertyType String -Force | Out-Null
