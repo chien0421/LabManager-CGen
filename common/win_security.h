@@ -30,4 +30,7 @@ std::wstring GetServerDataDir();
 // Bật DPI Awareness (Per-Monitor v2) để chụp ảnh và hiển thị sắc nét trên màn hình Windows 11
 void EnableDpiAwareness();
 
+// Ghi log chẩn đoán gọn nhẹ vào %ProgramData%\LabManager-CGen (tự xoay vòng khi > 256KB)
+void AppendDiagnosticLog(const wchar_t* fileName, const std::string& line);
+
 }  // namespace lm

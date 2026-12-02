@@ -4,12 +4,14 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
+#include <algorithm>
 #include <chrono>
 #include <vector>
 
 namespace lm {
 
 namespace {
+
 void EnsureWinsock() {
   static bool initialized = false;
   if (!initialized) {
@@ -19,96 +21,15 @@ void EnsureWinsock() {
     }
   }
 }
-}  // namespace
 
-DiscoveredServer DiscoverServerUdp(uint16_t discoveryPort, int timeoutMs,
-                                   const std::string& expectedLabCode) {
-  EnsureWinsock();
-  DiscoveredServer res;
-
-  SOCKET sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-  if (sock == INVALID_SOCKET) return res;
-
-  BOOL reuse = TRUE;
-  setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
-
-  sockaddr_in bindAddr{};
-  bindAddr.sin_family = AF_INET;
-  bindAddr.sin_addr.s_addr = INADDR_ANY;
-  bindAddr.sin_port = htons(discoveryPort);
-
-  if (bind(sock, reinterpret_cast<sockaddr*>(&bindAddr), sizeof(bindAddr)) == 0) {
-    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
-
-    while (true) {
-      auto now = std::chrono::steady_clock::now();
-      if (now >= deadline) break;
-
-      long remMs = static_cast<long>(
-          std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
-      if (remMs <= 0) break;
-
-      fd_set fds{};
-      FD_ZERO(&fds);
-      FD_SET(sock, &fds);
-
-      timeval tv{};
-      tv.tv_sec = remMs / 1000;
-      tv.tv_usec = (remMs % 1000) * 1000;
-
-      int sel = select(0, &fds, nullptr, nullptr, &tv);
-      if (sel <= 0) break;
-
-      char buf[1024] = {};
-      sockaddr_in sender{};
-      int senderLen = sizeof(sender);
-      int n = recvfrom(sock, buf, sizeof(buf) - 1, 0,
-                       reinterpret_cast<sockaddr*>(&sender), &senderLen);
-      if (n <= 0) continue;
-
-      std::string payload(buf, static_cast<size_t>(n));
-      std::string app = JsonGetString(payload, "app");
-      if (app != "LAB_MANAGER" && app != "LabManager-CGen") continue;
-
-      std::string pktLab = JsonGetString(payload, "lab");
-      if (!expectedLabCode.empty() && pktLab != expectedLabCode) continue;
-      if (expectedLabCode.empty() && !pktLab.empty()) continue;
-
-      char ipStr[INET_ADDRSTRLEN] = {};
-      inet_ntop(AF_INET, &sender.sin_addr, ipStr, sizeof(ipStr));
-      res.ip = ipStr;
-      res.port = static_cast<uint16_t>(JsonGetInt(payload, "port", kDefaultServerPort));
-      res.lab_code = pktLab;
-      res.found = !res.ip.empty();
-      if (res.found) break;
-    }
-  }
-
-  closesocket(sock);
-  return res;
-}
-
-void BroadcastServerPresence(uint16_t serverPort, const std::string& labCode,
-                             uint16_t discoveryPort) {
-  EnsureWinsock();
-  SOCKET sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-  if (sock == INVALID_SOCKET) return;
-
-  BOOL bcast = TRUE;
-  setsockopt(sock, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&bcast), sizeof(bcast));
-
-  std::string msg = "{\"app\":\"LabManager-CGen\",\"port\":" + std::to_string(serverPort) +
-                    ",\"lab\":\"" + JsonEscape(labCode) + "\"}";
-
-  // Phát tới 255.255.255.255
+void SendUdpToAllBroadcasts(SOCKET sock, const std::string& msg, uint16_t port) {
   sockaddr_in globalDest{};
   globalDest.sin_family = AF_INET;
   globalDest.sin_addr.s_addr = INADDR_BROADCAST;
-  globalDest.sin_port = htons(discoveryPort);
+  globalDest.sin_port = htons(port);
   sendto(sock, msg.c_str(), static_cast<int>(msg.size()), 0,
          reinterpret_cast<sockaddr*>(&globalDest), sizeof(globalDest));
 
-  // Phát tới địa chỉ subnet broadcast của từng card mạng IPv4 đang hoạt động (tránh lỗi đa NIC)
   INTERFACE_INFO ifList[32] = {};
   DWORD bytesReturned = 0;
   if (WSAIoctl(sock, SIO_GET_INTERFACE_LIST, nullptr, 0, ifList, sizeof(ifList),
@@ -127,10 +48,202 @@ void BroadcastServerPresence(uint16_t serverPort, const std::string& labCode,
         sockaddr_in subDest{};
         subDest.sin_family = AF_INET;
         subDest.sin_addr.s_addr = directedBcast;
-        subDest.sin_port = htons(discoveryPort);
+        subDest.sin_port = htons(port);
         sendto(sock, msg.c_str(), static_cast<int>(msg.size()), 0,
                reinterpret_cast<sockaddr*>(&subDest), sizeof(subDest));
       }
+    }
+  }
+}
+
+bool TryParseServerReply(SOCKET sock, const std::string& expectedLabCode, DiscoveredServer& out) {
+  char buf[1024] = {};
+  sockaddr_in sender{};
+  int senderLen = sizeof(sender);
+  int n = recvfrom(sock, buf, sizeof(buf) - 1, 0,
+                   reinterpret_cast<sockaddr*>(&sender), &senderLen);
+  if (n <= 0) return false;
+
+  std::string payload(buf, static_cast<size_t>(n));
+  std::string app = JsonGetString(payload, "app");
+  if (app != "LAB_MANAGER" && app != "LabManager-CGen") return false;
+
+  std::string pktLab = JsonGetString(payload, "lab");
+  if (!expectedLabCode.empty() && pktLab != expectedLabCode) return false;
+  if (expectedLabCode.empty() && !pktLab.empty()) return false;
+
+  char ipStr[INET_ADDRSTRLEN] = {};
+  inet_ntop(AF_INET, &sender.sin_addr, ipStr, sizeof(ipStr));
+  out.ip = ipStr;
+  out.port = static_cast<uint16_t>(JsonGetInt(payload, "port", kDefaultServerPort));
+  out.lab_code = pktLab;
+  out.found = !out.ip.empty();
+  return out.found;
+}
+
+}  // namespace
+
+DiscoveredServer DiscoverServerUdp(uint16_t discoveryPort, int timeoutMs,
+                                   const std::string& expectedLabCode) {
+  EnsureWinsock();
+  DiscoveredServer res;
+
+  // Socket 1: Chủ động gửi Probe ra cổng 8888 và nhận trả lời unicast (vượt qua Firewall inbound của máy HS)
+  SOCKET sockProbe = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  if (sockProbe != INVALID_SOCKET) {
+    BOOL bcast = TRUE;
+    setsockopt(sockProbe, SOL_SOCKET, SO_BROADCAST,
+               reinterpret_cast<const char*>(&bcast), sizeof(bcast));
+    sockaddr_in ephemeral{};
+    ephemeral.sin_family = AF_INET;
+    ephemeral.sin_addr.s_addr = INADDR_ANY;
+    ephemeral.sin_port = 0;
+    if (bind(sockProbe, reinterpret_cast<sockaddr*>(&ephemeral), sizeof(ephemeral)) != 0) {
+      closesocket(sockProbe);
+      sockProbe = INVALID_SOCKET;
+    }
+  }
+
+  // Socket 2: Lắng nghe thụ động Broadcast cổng 8888 (phòng trường hợp server chỉ broadcast một chiều)
+  SOCKET sockBcast = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  if (sockBcast != INVALID_SOCKET) {
+    BOOL reuse = TRUE;
+    setsockopt(sockBcast, SOL_SOCKET, SO_REUSEADDR,
+               reinterpret_cast<const char*>(&reuse), sizeof(reuse));
+    sockaddr_in bindAddr{};
+    bindAddr.sin_family = AF_INET;
+    bindAddr.sin_addr.s_addr = INADDR_ANY;
+    bindAddr.sin_port = htons(discoveryPort);
+    if (bind(sockBcast, reinterpret_cast<sockaddr*>(&bindAddr), sizeof(bindAddr)) != 0) {
+      closesocket(sockBcast);
+      sockBcast = INVALID_SOCKET;
+    }
+  }
+
+  if (sockProbe == INVALID_SOCKET && sockBcast == INVALID_SOCKET) {
+    return res;
+  }
+
+  std::string probeMsg = "{\"app\":\"LabManager-CGen-Probe\",\"lab\":\"" +
+                         JsonEscape(expectedLabCode) + "\"}";
+  if (sockProbe != INVALID_SOCKET) {
+    SendUdpToAllBroadcasts(sockProbe, probeMsg, discoveryPort);
+  }
+
+  auto start = std::chrono::steady_clock::now();
+  auto deadline = start + std::chrono::milliseconds(timeoutMs);
+  bool secondProbeSent = false;
+
+  while (true) {
+    auto now = std::chrono::steady_clock::now();
+    if (now >= deadline) break;
+
+    if (!secondProbeSent && sockProbe != INVALID_SOCKET &&
+        std::chrono::duration_cast<std::chrono::milliseconds>(now - start).count() >= 450) {
+      SendUdpToAllBroadcasts(sockProbe, probeMsg, discoveryPort);
+      secondProbeSent = true;
+    }
+
+    long remMs = static_cast<long>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
+    if (remMs <= 0) break;
+    long sliceMs = std::min(remMs, 250L);
+
+    fd_set fds{};
+    FD_ZERO(&fds);
+    if (sockProbe != INVALID_SOCKET) FD_SET(sockProbe, &fds);
+    if (sockBcast != INVALID_SOCKET) FD_SET(sockBcast, &fds);
+
+    timeval tv{};
+    tv.tv_sec = sliceMs / 1000;
+    tv.tv_usec = (sliceMs % 1000) * 1000;
+
+    int sel = select(0, &fds, nullptr, nullptr, &tv);
+    if (sel > 0) {
+      if (sockProbe != INVALID_SOCKET && FD_ISSET(sockProbe, &fds)) {
+        if (TryParseServerReply(sockProbe, expectedLabCode, res)) break;
+      }
+      if (sockBcast != INVALID_SOCKET && FD_ISSET(sockBcast, &fds)) {
+        if (TryParseServerReply(sockBcast, expectedLabCode, res)) break;
+      }
+    }
+  }
+
+  if (sockProbe != INVALID_SOCKET) closesocket(sockProbe);
+  if (sockBcast != INVALID_SOCKET) closesocket(sockBcast);
+  return res;
+}
+
+void BroadcastServerPresence(uint16_t serverPort, const std::string& labCode,
+                             uint16_t discoveryPort) {
+  EnsureWinsock();
+  SOCKET sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  if (sock == INVALID_SOCKET) return;
+
+  BOOL bcast = TRUE;
+  setsockopt(sock, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&bcast), sizeof(bcast));
+
+  std::string msg = "{\"app\":\"LabManager-CGen\",\"port\":" + std::to_string(serverPort) +
+                    ",\"lab\":\"" + JsonEscape(labCode) + "\"}";
+  SendUdpToAllBroadcasts(sock, msg, discoveryPort);
+  closesocket(sock);
+}
+
+void RunServerDiscoveryLoop(std::atomic<bool>& stopFlag, uint16_t serverPort,
+                            std::string (*getLabCodeFn)(), uint16_t discoveryPort) {
+  EnsureWinsock();
+  SOCKET sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  if (sock == INVALID_SOCKET) return;
+
+  BOOL reuse = TRUE;
+  setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
+  BOOL bcast = TRUE;
+  setsockopt(sock, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&bcast), sizeof(bcast));
+
+  sockaddr_in bindAddr{};
+  bindAddr.sin_family = AF_INET;
+  bindAddr.sin_addr.s_addr = INADDR_ANY;
+  bindAddr.sin_port = htons(discoveryPort);
+  bool bound = (bind(sock, reinterpret_cast<sockaddr*>(&bindAddr), sizeof(bindAddr)) == 0);
+
+  auto nextBcast = std::chrono::steady_clock::now();
+
+  while (!stopFlag.load()) {
+    auto now = std::chrono::steady_clock::now();
+    std::string labCode = getLabCodeFn ? getLabCodeFn() : "";
+    std::string announce = "{\"app\":\"LabManager-CGen\",\"port\":" + std::to_string(serverPort) +
+                           ",\"lab\":\"" + JsonEscape(labCode) + "\"}";
+
+    if (now >= nextBcast) {
+      SendUdpToAllBroadcasts(sock, announce, discoveryPort);
+      nextBcast = now + std::chrono::milliseconds(1000);
+    }
+
+    if (bound) {
+      fd_set fds{};
+      FD_ZERO(&fds);
+      FD_SET(sock, &fds);
+      timeval tv{0, 200000};
+      int sel = select(0, &fds, nullptr, nullptr, &tv);
+      if (sel > 0 && FD_ISSET(sock, &fds)) {
+        char buf[1024] = {};
+        sockaddr_in sender{};
+        int senderLen = sizeof(sender);
+        int n = recvfrom(sock, buf, sizeof(buf) - 1, 0,
+                         reinterpret_cast<sockaddr*>(&sender), &senderLen);
+        if (n > 0) {
+          std::string payload(buf, static_cast<size_t>(n));
+          if (JsonGetString(payload, "app") == "LabManager-CGen-Probe") {
+            std::string reqLab = JsonGetString(payload, "lab");
+            if (reqLab == labCode) {
+              sendto(sock, announce.c_str(), static_cast<int>(announce.size()), 0,
+                     reinterpret_cast<sockaddr*>(&sender), senderLen);
+            }
+          }
+        }
+      }
+    } else {
+      Sleep(200);
     }
   }
 

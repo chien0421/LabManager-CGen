@@ -295,4 +295,31 @@ void EnableDpiAwareness() {
   SetProcessDPIAware();
 }
 
+void AppendDiagnosticLog(const wchar_t* fileName, const std::string& line) {
+  std::wstring dir = GetServerDataDir();
+  std::wstring path = dir + L"\\" + fileName;
+
+  WIN32_FILE_ATTRIBUTE_DATA fad{};
+  if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad) &&
+      fad.nFileSizeLow > 256 * 1024) {
+    std::wstring oldPath = path + L".old";
+    MoveFileExW(path.c_str(), oldPath.c_str(), MOVEFILE_REPLACE_EXISTING);
+  }
+
+  HANDLE hFile = CreateFileW(path.c_str(), FILE_APPEND_DATA,
+                             FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                             OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (hFile == INVALID_HANDLE_VALUE) return;
+
+  SYSTEMTIME st{};
+  GetLocalTime(&st);
+  char ts[48];
+  snprintf(ts, sizeof(ts), "[%04d-%02d-%02d %02d:%02d:%02d] ",
+           st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+  std::string entry = std::string(ts) + line + "\r\n";
+  DWORD written = 0;
+  WriteFile(hFile, entry.data(), static_cast<DWORD>(entry.size()), &written, nullptr);
+  CloseHandle(hFile);
+}
+
 }  // namespace lm

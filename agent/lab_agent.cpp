@@ -289,8 +289,9 @@ void ScreenCaptureLoop() {
 }
 
 void NetworkLoop() {
+  bool loggedFail = false;
   while (!g_stop.load()) {
-    lm::DiscoveredServer disc = lm::DiscoverServerUdp(lm::kDiscoveryPort, 1500, g_cfg.auth_token);
+    lm::DiscoveredServer disc = lm::DiscoverServerUdp(lm::kDiscoveryPort, 2200, g_cfg.auth_token);
     if (disc.found) {
       g_resolvedServerIp = disc.ip;
       g_resolvedServerPort = disc.port;
@@ -312,6 +313,13 @@ void NetworkLoop() {
     std::wstring wHost = lm::Utf8ToWide(g_resolvedServerIp);
     HINTERNET hConnect = WinHttpConnect(hSession, wHost.c_str(), g_resolvedServerPort, 0);
     if (!hConnect) {
+      if (!loggedFail) {
+        lm::AppendDiagnosticLog(L"agent.log",
+                                "WinHttpConnect failed host=" + g_resolvedServerIp +
+                                " port=" + std::to_string(g_resolvedServerPort) +
+                                " err=" + std::to_string(GetLastError()));
+        loggedFail = true;
+      }
       WinHttpCloseHandle(hSession);
       Sleep(1000);
       continue;
@@ -331,10 +339,26 @@ void NetworkLoop() {
                              WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
           WinHttpReceiveResponse(hRequest, nullptr)) {
         HINTERNET hWs = WinHttpWebSocketCompleteUpgrade(hRequest, 0);
+        if (!hWs && !loggedFail) {
+          DWORD statusCode = 0, sLen = sizeof(statusCode);
+          WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                              nullptr, &statusCode, &sLen, nullptr);
+          lm::AppendDiagnosticLog(L"agent.log",
+                                  "WebSocket upgrade failed host=" + g_resolvedServerIp +
+                                  " http=" + std::to_string(statusCode) +
+                                  " err=" + std::to_string(GetLastError()));
+          loggedFail = true;
+        }
         WinHttpCloseHandle(hRequest);
         hRequest = nullptr;
 
         if (hWs) {
+          loggedFail = false;
+          lm::AppendDiagnosticLog(L"agent.log",
+                                  "Connected station=" + std::to_string(g_cfg.station_id) +
+                                  " server=" + g_resolvedServerIp + ":" +
+                                  std::to_string(g_resolvedServerPort) +
+                                  (disc.found ? " (UDP)" : " (fallback)"));
           g_lastFrameHash.store(0);
           {
             std::lock_guard<std::mutex> lock(g_wsSendMutex);
@@ -386,6 +410,12 @@ void NetworkLoop() {
           WinHttpWebSocketClose(hWs, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
           WinHttpCloseHandle(hWs);
         }
+      } else if (!loggedFail) {
+        lm::AppendDiagnosticLog(L"agent.log",
+                                "WinHttpSend/Receive failed host=" + g_resolvedServerIp +
+                                " port=" + std::to_string(g_resolvedServerPort) +
+                                " err=" + std::to_string(GetLastError()));
+        loggedFail = true;
       }
     }
 

@@ -173,14 +173,21 @@ void TerminateAllAgents() {
 bool LaunchAgentInUserSession(DWORD sessionId) {
   HANDLE hUserToken = nullptr;
   if (!WTSQueryUserToken(sessionId, &hUserToken)) {
+    lm::AppendDiagnosticLog(L"service.log",
+                            "WTSQueryUserToken failed session=" + std::to_string(sessionId) +
+                            " err=" + std::to_string(GetLastError()));
     return false;
   }
 
   HANDLE hDupToken = nullptr;
   BOOL dupOk = DuplicateTokenEx(hUserToken, MAXIMUM_ALLOWED, nullptr,
-                                SecurityIdentification, TokenPrimary, &hDupToken);
+                                SecurityImpersonation, TokenPrimary, &hDupToken);
   CloseHandle(hUserToken);
-  if (!dupOk || !hDupToken) return false;
+  if (!dupOk || !hDupToken) {
+    lm::AppendDiagnosticLog(L"service.log",
+                            "DuplicateTokenEx failed err=" + std::to_string(GetLastError()));
+    return false;
+  }
 
   LPVOID envBlock = nullptr;
   CreateEnvironmentBlock(&envBlock, hDupToken, FALSE);
@@ -212,6 +219,11 @@ bool LaunchAgentInUserSession(DWORD sessionId) {
   if (created) {
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
+    lm::AppendDiagnosticLog(L"service.log",
+                            "Launched lab_agent.exe in session=" + std::to_string(sessionId));
+  } else {
+    lm::AppendDiagnosticLog(L"service.log",
+                            "CreateProcessAsUserW failed err=" + std::to_string(GetLastError()));
   }
   if (envBlock) DestroyEnvironmentBlock(envBlock);
   CloseHandle(hDupToken);

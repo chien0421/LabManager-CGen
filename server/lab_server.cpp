@@ -419,18 +419,13 @@ bool DownloadLatestAgentFromGithub(std::string& outSha256, std::string& outVersi
   return ok;
 }
 
+std::string GetLabCodeForDiscovery() {
+  std::lock_guard<std::mutex> lock(g_cfgMutex);
+  return g_labCode;
+}
+
 void DiscoveryThread() {
-  while (!g_stopServer.load()) {
-    std::string labCode;
-    {
-      std::lock_guard<std::mutex> lock(g_cfgMutex);
-      labCode = g_labCode;
-    }
-    lm::BroadcastServerPresence(kServerPort, labCode, lm::kDiscoveryPort);
-    for (int i = 0; i < 20 && !g_stopServer.load(); ++i) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-  }
+  lm::RunServerDiscoveryLoop(g_stopServer, kServerPort, GetLabCodeForDiscovery, lm::kDiscoveryPort);
 }
 
 void HeartbeatThread() {
@@ -1037,6 +1032,19 @@ int main() {
   printf("==========================================================\n");
   printf("  LabManager-CGen Server v%s dang chay tai cong %d\n", lm::kAppVersion, kServerPort);
   printf("  Thu muc du lieu: %s\n", lm::WideToUtf8(g_dataDir).c_str());
+  INTERFACE_INFO ifList[16] = {};
+  DWORD bytesRet = 0;
+  if (WSAIoctl(listenSock, SIO_GET_INTERFACE_LIST, nullptr, 0, ifList, sizeof(ifList),
+               &bytesRet, nullptr, nullptr) == 0) {
+    size_t cnt = bytesRet / sizeof(INTERFACE_INFO);
+    for (size_t i = 0; i < cnt; ++i) {
+      if (!(ifList[i].iiFlags & IFF_UP) || (ifList[i].iiFlags & IFF_LOOPBACK)) continue;
+      if (ifList[i].iiAddress.Address.sa_family != AF_INET) continue;
+      char ipStr[INET_ADDRSTRLEN] = {};
+      inet_ntop(AF_INET, &ifList[i].iiAddress.AddressIn.sin_addr, ipStr, sizeof(ipStr));
+      printf("  Dia chi LAN: http://%s:%d\n", ipStr, kServerPort);
+    }
+  }
   printf("  Mo trinh duyet: http://localhost:%d\n", kServerPort);
   printf("==========================================================\n");
 
