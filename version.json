@@ -1,5 +1,5 @@
 {
   "app": "LabManager",
-  "version": "1.0.0",
-  "release_notes": "Khoi tao kien truc C++17 Native (Service SYSTEM + Agent + Server + Inno Setup)"
+  "version": "1.1.0",
+  "release_notes": "Toi uu da phong may (1-64 may), PAC server noi bo + whitelist tuy chinh, heartbeat WebSocket, DPI-aware va sua bo cai"
 }

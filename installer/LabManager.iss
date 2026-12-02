@@ -1,5 +1,5 @@
 #define MyAppName "LabManager-CGen"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.1.0"
 #define MyAppPublisher "LabManager-CGen"
 #define MyAppURL "https://github.com/chien0421/LabManager-CGen"
 
@@ -30,11 +30,16 @@ Name: "teacher"; Description: "May Giao Vien (Server Dieu Khien + Giao Dien Web)
 
 [Components]
 Name: "student"; Description: "Cai dat cho May Hoc Sinh (chay ngam SYSTEM, tu dong ket noi)"; Types: student; Flags: exclusive
-Name: "teacher"; Description: "Cai dat cho May Giao Vien (mo cong 8000/8888, giao dien quan ly 36 may)"; Types: teacher; Flags: exclusive
+Name: "teacher"; Description: "Cai dat cho May Giao Vien (mo cong 8000/8888, quan ly toi da 64 may)"; Types: teacher; Flags: exclusive
 
 [Tasks]
-Name: "setup_hs_user"; Description: "Tu dong tao tai khoan Standard User 'HocSinh' & dat mat khau 'admin'"; Components: student
+Name: "setup_hs_user"; Description: "Tu dong tao tai khoan Standard User 'HocSinh' & tu dong dang nhap"; Components: student
+Name: "reset_admin_profile"; Description: "Xoa sach du lieu cu (reset profile) cua user 'admin' khi khoi dong lai"; Components: student; Flags: unchecked
 Name: "teacher_autostart"; Description: "Tu dong chay LabManager Server khi khoi dong Windows"; Components: teacher
+
+[Dirs]
+Name: "{commonappdata}\LabManager-CGen"; Components: teacher
+Name: "{commonappdata}\LabManager-CGen\updates"; Components: teacher
 
 [Files]
 Source: "..\build\Release\lab_service.exe"; DestDir: "{app}"; Components: student; Flags: ignoreversion
@@ -47,6 +52,7 @@ Source: "..\server\web\*"; DestDir: "{app}\web"; Components: teacher; Flags: ign
 [Registry]
 Root: HKLM; Subkey: "SOFTWARE\LabManager"; ValueType: dword; ValueName: "StationId"; ValueData: "{code:GetStationId}"; Components: student; Flags: uninsdeletekey
 Root: HKLM; Subkey: "SOFTWARE\LabManager"; ValueType: string; ValueName: "ServerIp"; ValueData: "{code:GetServerIp}"; Components: student
+Root: HKLM; Subkey: "SOFTWARE\LabManager"; ValueType: string; ValueName: "AuthToken"; ValueData: "{code:GetLabCode}"; Components: student
 Root: HKLM; Subkey: "SOFTWARE\LabManager"; ValueType: dword; ValueName: "ServerPort"; ValueData: 8000; Components: student
 Root: HKLM; Subkey: "SOFTWARE\LabManager"; ValueType: string; ValueName: "Version"; ValueData: "{#MyAppVersion}"; Components: student
 Root: HKLM; Subkey: "SOFTWARE\LabManager"; ValueType: dword; ValueName: "NetLocked"; ValueData: 1; Components: student
@@ -58,7 +64,7 @@ Name: "{commondesktop}\LabManager Server"; Filename: "{app}\lab_server.exe"; Wor
 Name: "{commondesktop}\Mo Bang Dieu Khien Lop Hoc"; Filename: "http://localhost:8000"; Components: teacher
 
 [Run]
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\setup_student_account.ps1"" -AdminPassword ""{code:GetAdminPass}"""; Components: student; Tasks: setup_hs_user; Flags: runhidden waituntilterminated
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\setup_student_account.ps1"" {code:GetSetupPsArgs}"; Components: student; Tasks: setup_hs_user; Flags: runhidden waituntilterminated
 Filename: "icacls.exe"; Parameters: """{app}"" /inheritance:r /grant:r Administrators:(OI)(CI)F SYSTEM:(OI)(CI)F Users:(OI)(CI)RX"; Components: student; Flags: runhidden waituntilterminated
 Filename: "sc.exe"; Parameters: "stop LabManagerService"; Components: student; Flags: runhidden waituntilterminated
 Filename: "sc.exe"; Parameters: "delete LabManagerService"; Components: student; Flags: runhidden waituntilterminated
@@ -66,6 +72,7 @@ Filename: "sc.exe"; Parameters: "create LabManagerService binPath= ""\""{app}\la
 Filename: "sc.exe"; Parameters: "failure LabManagerService reset= 60 actions= restart/1000/restart/1000/restart/1000"; Components: student; Flags: runhidden waituntilterminated
 Filename: "sc.exe"; Parameters: "start LabManagerService"; Components: student; Flags: runhidden waituntilterminated
 
+Filename: "icacls.exe"; Parameters: """{commonappdata}\LabManager-CGen"" /grant Users:(OI)(CI)M /T"; Components: teacher; Flags: runhidden waituntilterminated
 Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=""LabManager HTTP"""; Components: teacher; Flags: runhidden waituntilterminated
 Filename: "netsh.exe"; Parameters: "advfirewall firewall add rule name=""LabManager HTTP"" dir=in action=allow protocol=TCP localport=8000"; Components: teacher; Flags: runhidden waituntilterminated
 Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=""LabManager Discovery"""; Components: teacher; Flags: runhidden waituntilterminated
@@ -107,7 +114,7 @@ begin
       Break;
   end;
   Num := StrToIntDef(Digits, 0);
-  if (Num >= 1) and (Num <= 36) then
+  if (Num >= 1) and (Num <= 64) then
     Result := IntToStr(Num)
   else
     Result := '1';
@@ -117,12 +124,14 @@ procedure InitializeWizard();
 begin
   StudentPage := CreateInputQueryPage(wpSelectTasks,
     'Cau hinh May Hoc Sinh',
-    'Nhap so thu tu may (1 - 36) va dia chi may Giao vien du phong',
+    'Nhap so thu tu may (1 - 64), dia chi du phong va ma phong (neu co)',
     'He thong tu dong tim may Giao vien qua mang LAN/Wi-Fi. Chi can dien dung So thu tu may:');
-  StudentPage.Add('So thu tu may (1 - 36):', False);
+  StudentPage.Add('So thu tu may (1 - 64):', False);
   StudentPage.Add('IP hoac ten may Giao vien du phong:', False);
+  StudentPage.Add('Ma phong / Token (de trong neu chi co 1 phong):', False);
   StudentPage.Values[0] := DetectDefaultStationId();
   StudentPage.Values[1] := 's420.local';
+  StudentPage.Values[2] := '';
 
   AdminPassPage := CreateInputQueryPage(StudentPage.ID,
     'Mat khau tai khoan Admin',
@@ -149,9 +158,9 @@ begin
   if CurPageID = StudentPage.ID then
   begin
     StNum := StrToIntDef(Trim(StudentPage.Values[0]), 0);
-    if (StNum < 1) or (StNum > 36) then
+    if (StNum < 1) or (StNum > 64) then
     begin
-      MsgBox('Vui long nhap So thu tu may hop le trong khoang tu 1 den 36!', mbError, MB_OK);
+      MsgBox('Vui long nhap So thu tu may hop le trong khoang tu 1 den 64!', mbError, MB_OK);
       Result := False;
     end;
   end;
@@ -168,8 +177,20 @@ begin
   if Result = '' then Result := 's420.local';
 end;
 
+function GetLabCode(Param: String): String;
+begin
+  Result := Trim(StudentPage.Values[2]);
+end;
+
 function GetAdminPass(Param: String): String;
 begin
   Result := Trim(AdminPassPage.Values[0]);
   if Result = '' then Result := 'Admin@Lab2026';
+end;
+
+function GetSetupPsArgs(Param: String): String;
+begin
+  Result := '-AdminPassword "' + GetAdminPass('') + '"';
+  if WizardIsTaskSelected('reset_admin_profile') then
+    Result := Result + ' -ResetAdminProfile';
 end;

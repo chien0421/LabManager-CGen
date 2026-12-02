@@ -54,6 +54,7 @@ std::atomic<bool> g_wsConnected{false};
 std::atomic<bool> g_isZoomed{false};
 std::atomic<bool> g_isPresentSource{false};
 std::atomic<int> g_streamHeight{900};
+std::atomic<uint64_t> g_lastFrameHash{0};
 
 HWND g_msgHwnd = nullptr;
 lm::LockOverlay g_lock;
@@ -62,6 +63,15 @@ lm::BroadcastViewer g_viewer;
 
 std::mutex g_wsSendMutex;
 HINTERNET g_hWebSocket = nullptr;
+
+uint64_t ComputeFnv1a64(const std::vector<uint8_t>& data) {
+  uint64_t h = 14695981039346656037ULL;
+  for (uint8_t b : data) {
+    h ^= b;
+    h *= 1099511628211ULL;
+  }
+  return h;
+}
 
 void PostUiCommand(UiCommand* cmd) {
   if (g_msgHwnd) {
@@ -113,7 +123,7 @@ void DownloadAndApplyOta(const std::string& urlPath, const std::string& sha256,
   std::wstring wHost = lm::Utf8ToWide(g_resolvedServerIp);
   std::wstring wPath = lm::Utf8ToWide(urlPath.empty() ? "/updates/lab_agent.exe" : urlPath);
 
-  HINTERNET hSession = WinHttpOpen(L"LabManager-Agent-OTA/1.0",
+  HINTERNET hSession = WinHttpOpen(L"LabManager-Agent-OTA/1.1",
                                    WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0);
   if (!hSession) return;
 
@@ -129,34 +139,41 @@ void DownloadAndApplyOta(const std::string& urlPath, const std::string& sha256,
   if (hRequest && WinHttpSendRequest(hRequest, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
                                      WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
       WinHttpReceiveResponse(hRequest, nullptr)) {
-    std::wstring dir = lm::GetCurrentExecutableDir();
-    std::wstring stagedFile = dir + L"\\lab_agent_update.exe";
-    HANDLE hFile = CreateFileW(stagedFile.c_str(), GENERIC_WRITE, 0, nullptr,
-                               CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (hFile != INVALID_HANDLE_VALUE) {
-      DWORD avail = 0;
-      bool dlOk = true;
-      while (WinHttpQueryDataAvailable(hRequest, &avail) && avail > 0) {
-        std::vector<uint8_t> chunk(avail);
-        DWORD readBytes = 0;
-        if (WinHttpReadData(hRequest, chunk.data(), avail, &readBytes) && readBytes > 0) {
-          DWORD written = 0;
-          WriteFile(hFile, chunk.data(), readBytes, &written, nullptr);
-        } else {
-          dlOk = false;
-          break;
+    DWORD statusCode = 0, sLen = sizeof(statusCode);
+    WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                        nullptr, &statusCode, &sLen, nullptr);
+    if (statusCode == 200) {
+      std::wstring dir = lm::GetCurrentExecutableDir();
+      std::wstring stagedFile = dir + L"\\lab_agent_update.exe";
+      HANDLE hFile = CreateFileW(stagedFile.c_str(), GENERIC_WRITE, 0, nullptr,
+                                 CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+      if (hFile != INVALID_HANDLE_VALUE) {
+        DWORD avail = 0;
+        DWORD totalBytes = 0;
+        bool dlOk = true;
+        while (WinHttpQueryDataAvailable(hRequest, &avail) && avail > 0) {
+          std::vector<uint8_t> chunk(avail);
+          DWORD readBytes = 0;
+          if (WinHttpReadData(hRequest, chunk.data(), avail, &readBytes) && readBytes > 0) {
+            DWORD written = 0;
+            WriteFile(hFile, chunk.data(), readBytes, &written, nullptr);
+            totalBytes += written;
+          } else {
+            dlOk = false;
+            break;
+          }
         }
-      }
-      CloseHandle(hFile);
+        CloseHandle(hFile);
 
-      if (dlOk) {
-        std::string req = "{\"cmd\":\"ota_swap\",\"staged_path\":\"" +
-                          lm::JsonEscape(lm::WideToUtf8(stagedFile)) +
-                          "\",\"sha256\":\"" + lm::JsonEscape(sha256) +
-                          "\",\"version\":\"" + lm::JsonEscape(newVersion) + "\"}";
-        SendServicePipeRequest(req);
-      } else {
-        DeleteFileW(stagedFile.c_str());
+        if (dlOk && totalBytes > 0) {
+          std::string req = "{\"cmd\":\"ota_swap\",\"staged_path\":\"" +
+                            lm::JsonEscape(lm::WideToUtf8(stagedFile)) +
+                            "\",\"sha256\":\"" + lm::JsonEscape(sha256) +
+                            "\",\"version\":\"" + lm::JsonEscape(newVersion) + "\"}";
+          SendServicePipeRequest(req);
+        } else {
+          DeleteFileW(stagedFile.c_str());
+        }
       }
     }
   }
@@ -181,13 +198,19 @@ void HandleServerTextCommand(const std::string& msg) {
     PostUiCommand(new UiCommand{UiCommandType::kToast, lm::Utf8ToWide(title), lm::Utf8ToWide(body)});
   } else if (type == "net_lock") {
     bool restrict = lm::JsonGetBool(msg, "restrict", true);
+    std::string whitelist = lm::JsonGetString(msg, "whitelist");
     std::string req = std::string("{\"cmd\":\"net_policy\",\"restrict\":") +
                       (restrict ? "true" : "false") +
                       ",\"server_ip\":\"" + lm::JsonEscape(g_resolvedServerIp) +
-                      "\",\"server_port\":" + std::to_string(g_resolvedServerPort) + "}";
+                      "\",\"server_port\":" + std::to_string(g_resolvedServerPort);
+    if (!whitelist.empty()) {
+      req += ",\"whitelist\":\"" + lm::JsonEscape(whitelist) + "\"";
+    }
+    req += "}";
     SendServicePipeRequest(req);
   } else if (type == "zoom") {
     g_isZoomed.store(lm::JsonGetBool(msg, "active", false));
+    g_lastFrameHash.store(0);
   } else if (type == "bcast_start") {
     PostUiCommand(new UiCommand{UiCommandType::kBcastStart, L"", L""});
   } else if (type == "bcast_stop") {
@@ -208,12 +231,18 @@ void HandleServerTextCommand(const std::string& msg) {
     std::string ver = lm::JsonGetString(msg, "version");
     std::thread(DownloadAndApplyOta, url, sha, ver).detach();
   } else if (type == "shutdown" || type == "restart") {
-    const wchar_t* args = (type == "restart") ? L"/r /t 2 /f" : L"/s /t 2 /f";
-    ShellExecuteW(nullptr, L"open", L"shutdown.exe", args, nullptr, SW_HIDE);
+    std::string req = "{\"cmd\":\"power\",\"action\":\"" + type + "\"}";
+    if (!SendServicePipeRequest(req)) {
+      const wchar_t* args = (type == "restart") ? L"/r /t 2 /f" : L"/s /t 2 /f";
+      ShellExecuteW(nullptr, L"open", L"shutdown.exe", args, nullptr, SW_HIDE);
+    }
   }
 }
 
 void ScreenCaptureLoop() {
+  int idleSkipCount = 0;
+  int zoomSkipCount = 0;
+
   while (!g_stop.load()) {
     if (g_wsConnected.load()) {
       int h = g_streamHeight.load();
@@ -227,14 +256,32 @@ void ScreenCaptureLoop() {
         continue;
       } else if (g_isZoomed.load()) {
         auto frame = lm::CaptureScreenJpeg(w, h, q);
-        WsSendBinary(frame);
+        if (!frame.empty()) {
+          uint64_t hash = ComputeFnv1a64(frame);
+          if (hash != g_lastFrameHash.load() || ++zoomSkipCount >= 12) {
+            g_lastFrameHash.store(hash);
+            zoomSkipCount = 0;
+            WsSendBinary(frame);
+          }
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(140));
         continue;
       } else {
         auto thumb = lm::CaptureScreenJpeg(320, 180, 48);
-        WsSendBinary(thumb);
+        if (!thumb.empty()) {
+          uint64_t hash = ComputeFnv1a64(thumb);
+          if (hash != g_lastFrameHash.load() || ++idleSkipCount >= 8) {
+            g_lastFrameHash.store(hash);
+            idleSkipCount = 0;
+            WsSendBinary(thumb);
+          }
+        }
       }
+    } else {
+      idleSkipCount = 0;
+      zoomSkipCount = 0;
     }
+
     for (int i = 0; i < 12 && !g_stop.load() && !g_isPresentSource.load() && !g_isZoomed.load(); ++i) {
       std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
@@ -243,16 +290,16 @@ void ScreenCaptureLoop() {
 
 void NetworkLoop() {
   while (!g_stop.load()) {
-    lm::DiscoveredServer disc = lm::DiscoverServerUdp(lm::kDiscoveryPort, 1500);
+    lm::DiscoveredServer disc = lm::DiscoverServerUdp(lm::kDiscoveryPort, 1500, g_cfg.auth_token);
     if (disc.found) {
       g_resolvedServerIp = disc.ip;
       g_resolvedServerPort = disc.port;
-    } else if (g_resolvedServerIp.empty()) {
+    } else {
       g_resolvedServerIp = g_cfg.server_ip;
       g_resolvedServerPort = g_cfg.server_port;
     }
 
-    HINTERNET hSession = WinHttpOpen(L"LabManager-Agent/1.0",
+    HINTERNET hSession = WinHttpOpen(L"LabManager-Agent/1.1",
                                      WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0);
     if (!hSession) {
       Sleep(1000);
@@ -260,7 +307,7 @@ void NetworkLoop() {
     }
 
     DWORD timeoutMs = 30000;
-    WinHttpSetTimeouts(hSession, 5000, 5000, timeoutMs, timeoutMs);
+    WinHttpSetTimeouts(hSession, 4000, 4000, timeoutMs, timeoutMs);
 
     std::wstring wHost = lm::Utf8ToWide(g_resolvedServerIp);
     HINTERNET hConnect = WinHttpConnect(hSession, wHost.c_str(), g_resolvedServerPort, 0);
@@ -288,6 +335,7 @@ void NetworkLoop() {
         hRequest = nullptr;
 
         if (hWs) {
+          g_lastFrameHash.store(0);
           {
             std::lock_guard<std::mutex> lock(g_wsSendMutex);
             g_hWebSocket = hWs;
@@ -331,6 +379,10 @@ void NetworkLoop() {
             g_wsConnected.store(false);
             g_hWebSocket = nullptr;
           }
+          g_isZoomed.store(false);
+          g_isPresentSource.store(false);
+          PostUiCommand(new UiCommand{UiCommandType::kBcastStop, L"", L""});
+
           WinHttpWebSocketClose(hWs, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
           WinHttpCloseHandle(hWs);
         }
@@ -382,6 +434,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     return 0;
   }
 
+  lm::EnableDpiAwareness();
   g_cfg = lm::LoadSystemConfig();
   lm::InitGraphics();
 

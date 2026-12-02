@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -34,9 +35,8 @@
 
 namespace {
 
-constexpr int kMaxStations = 36;
-constexpr uint16_t kServerPort = 8000;
-constexpr char kCurrentServerVersion[] = "1.0.0";
+constexpr int kMaxStations = lm::kMaxStations;
+constexpr uint16_t kServerPort = lm::kDefaultServerPort;
 constexpr wchar_t kGithubHost[] = L"github.com";
 constexpr wchar_t kGithubLatestReleasePath[] =
     L"/chien0421/LabManager-CGen/releases/latest/download/lab_agent.exe";
@@ -49,13 +49,17 @@ struct StationState {
   SOCKET sock = INVALID_SOCKET;
   bool online = false;
   bool locked = false;
-  std::string version = "1.0.0";
+  std::string version = lm::kAppVersion;
   std::string ip;
   std::vector<uint8_t> lastThumb;
   std::mutex sendMutex;
 };
 
-std::mutex g_stationsMutex;
+std::mutex g_cfgMutex;
+std::string g_labName = "Phòng Tin Học";
+std::string g_labCode;
+std::string g_whitelistCsv = lm::kDefaultWhitelistCsv;
+
 StationState g_stations[kMaxStations + 1];
 
 std::mutex g_dashMutex;
@@ -68,9 +72,59 @@ std::atomic<int> g_studentPresentId{0};
 std::atomic<int> g_zoomedStationId{0};
 std::atomic<int> g_streamHeight{900};
 
-std::string g_authToken;
-std::string g_latestAvailableVersion = kCurrentServerVersion;
+std::string g_latestAvailableVersion = lm::kAppVersion;
 std::string g_otaAgentSha256;
+std::wstring g_dataDir;
+
+std::string ReadFileBytes(const std::wstring& path) {
+  std::ifstream ifs(path, std::ios::binary);
+  if (!ifs) return "";
+  std::ostringstream oss;
+  oss << ifs.rdbuf();
+  return oss.str();
+}
+
+bool WriteFileBytes(const std::wstring& path, const std::string& content) {
+  std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+  if (!ofs) return false;
+  ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
+  ofs.flush();
+  return ofs.good();
+}
+
+void SaveServerConfig() {
+  std::lock_guard<std::mutex> lock(g_cfgMutex);
+  std::ostringstream oss;
+  oss << "{\n"
+      << "  \"lab_name\": \"" << lm::JsonEscape(g_labName) << "\",\n"
+      << "  \"lab_code\": \"" << lm::JsonEscape(g_labCode) << "\",\n"
+      << "  \"net_locked\": " << (g_netLocked.load() ? "true" : "false") << ",\n"
+      << "  \"stream_height\": " << g_streamHeight.load() << ",\n"
+      << "  \"whitelist\": \"" << lm::JsonEscape(g_whitelistCsv) << "\"\n"
+      << "}\n";
+  WriteFileBytes(g_dataDir + L"\\server_config.json", oss.str());
+}
+
+void LoadServerConfig() {
+  std::string raw = ReadFileBytes(g_dataDir + L"\\server_config.json");
+  if (raw.empty()) return;
+  std::lock_guard<std::mutex> lock(g_cfgMutex);
+  std::string name = lm::JsonGetString(raw, "lab_name");
+  if (!name.empty()) g_labName = name;
+  g_labCode = lm::JsonGetString(raw, "lab_code");
+  g_netLocked.store(lm::JsonGetBool(raw, "net_locked", true));
+  int h = lm::JsonGetInt(raw, "stream_height", 900);
+  if (h == 720 || h == 900 || h == 1080) g_streamHeight.store(h);
+  std::string wl = lm::JsonGetString(raw, "whitelist");
+  if (!wl.empty()) g_whitelistCsv = wl;
+}
+
+void ConfigureSocketDefaults(SOCKET s, DWORD rcvTimeoutMs, DWORD sndTimeoutMs) {
+  BOOL nodelay = TRUE;
+  setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
+  setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&rcvTimeoutMs), sizeof(rcvTimeoutMs));
+  setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&sndTimeoutMs), sizeof(sndTimeoutMs));
+}
 
 std::string Base64Encode(const uint8_t* data, size_t len) {
   static const char kTable[] =
@@ -134,23 +188,26 @@ bool RecvAll(SOCKET s, void* buf, size_t len) {
 
 bool WsSendFrame(SOCKET s, uint8_t opcode, const void* payload, size_t len) {
   if (s == INVALID_SOCKET) return false;
-  std::vector<uint8_t> header;
-  header.push_back(static_cast<uint8_t>(0x80 | (opcode & 0x0F)));
+  std::vector<uint8_t> frame;
+  frame.reserve(10 + len);
+  frame.push_back(static_cast<uint8_t>(0x80 | (opcode & 0x0F)));
   if (len <= 125) {
-    header.push_back(static_cast<uint8_t>(len));
+    frame.push_back(static_cast<uint8_t>(len));
   } else if (len <= 65535) {
-    header.push_back(126);
-    header.push_back(static_cast<uint8_t>((len >> 8) & 0xFF));
-    header.push_back(static_cast<uint8_t>(len & 0xFF));
+    frame.push_back(126);
+    frame.push_back(static_cast<uint8_t>((len >> 8) & 0xFF));
+    frame.push_back(static_cast<uint8_t>(len & 0xFF));
   } else {
-    header.push_back(127);
+    frame.push_back(127);
     for (int i = 7; i >= 0; --i) {
-      header.push_back(static_cast<uint8_t>((static_cast<uint64_t>(len) >> (i * 8)) & 0xFF));
+      frame.push_back(static_cast<uint8_t>((static_cast<uint64_t>(len) >> (i * 8)) & 0xFF));
     }
   }
-  if (!SendAll(s, header.data(), header.size())) return false;
-  if (len > 0 && !SendAll(s, payload, len)) return false;
-  return true;
+  if (len > 0) {
+    const auto* p = static_cast<const uint8_t*>(payload);
+    frame.insert(frame.end(), p, p + len);
+  }
+  return SendAll(s, frame.data(), frame.size());
 }
 
 void SendToStationText(int stationId, const std::string& json) {
@@ -183,7 +240,7 @@ void NotifyDashboardsText(const std::string& json) {
   std::lock_guard<std::mutex> lock(g_dashMutex);
   for (auto it = g_dashSockets.begin(); it != g_dashSockets.end();) {
     if (!WsSendFrame(*it, 0x01, json.data(), json.size())) {
-      closesocket(*it);
+      shutdown(*it, SD_BOTH);
       it = g_dashSockets.erase(it);
     } else {
       ++it;
@@ -200,7 +257,7 @@ void NotifyDashboardsBinary(int stationId, const std::vector<uint8_t>& jpeg) {
   std::lock_guard<std::mutex> lock(g_dashMutex);
   for (auto it = g_dashSockets.begin(); it != g_dashSockets.end();) {
     if (!WsSendFrame(*it, 0x02, pkt.data(), pkt.size())) {
-      closesocket(*it);
+      shutdown(*it, SD_BOTH);
       it = g_dashSockets.erase(it);
     } else {
       ++it;
@@ -208,11 +265,44 @@ void NotifyDashboardsBinary(int stationId, const std::vector<uint8_t>& jpeg) {
   }
 }
 
-std::string BuildStatusJson() {
+std::string BuildNetLockCommandJson() {
+  std::string wl;
+  {
+    std::lock_guard<std::mutex> lock(g_cfgMutex);
+    wl = g_whitelistCsv;
+  }
+  return std::string("{\"type\":\"net_lock\",\"restrict\":") +
+         (g_netLocked.load() ? "true" : "false") +
+         ",\"whitelist\":\"" + lm::JsonEscape(wl) + "\"}";
+}
+
+std::string BuildConfigJson() {
+  std::lock_guard<std::mutex> lock(g_cfgMutex);
   std::ostringstream oss;
-  oss << "{\"type\":\"status\",\"server_version\":\"" << kCurrentServerVersion
+  oss << "{\"lab_name\":\"" << lm::JsonEscape(g_labName)
+      << "\",\"lab_code\":\"" << lm::JsonEscape(g_labCode)
+      << "\",\"whitelist\":\"" << lm::JsonEscape(g_whitelistCsv)
+      << "\",\"max_stations\":" << kMaxStations << "}";
+  return oss.str();
+}
+
+std::string BuildStatusJson() {
+  std::string labName, labCode, wl;
+  {
+    std::lock_guard<std::mutex> lock(g_cfgMutex);
+    labName = g_labName;
+    labCode = g_labCode;
+    wl = g_whitelistCsv;
+  }
+
+  std::ostringstream oss;
+  oss << "{\"type\":\"status\",\"server_version\":\"" << lm::kAppVersion
       << "\",\"latest_version\":\"" << lm::JsonEscape(g_latestAvailableVersion)
-      << "\",\"net_locked\":" << (g_netLocked.load() ? "true" : "false")
+      << "\",\"lab_name\":\"" << lm::JsonEscape(labName)
+      << "\",\"lab_code\":\"" << lm::JsonEscape(labCode)
+      << "\",\"whitelist\":\"" << lm::JsonEscape(wl)
+      << "\",\"max_stations\":" << kMaxStations
+      << ",\"net_locked\":" << (g_netLocked.load() ? "true" : "false")
       << ",\"teacher_bcast\":" << (g_teacherBroadcasting.load() ? "true" : "false")
       << ",\"student_present\":" << g_studentPresentId.load()
       << ",\"height\":" << g_streamHeight.load() << ",\"stations\":[";
@@ -232,9 +322,10 @@ std::string BuildStatusJson() {
 
 std::string HttpGetString(const wchar_t* host, const wchar_t* path) {
   std::string result;
-  HINTERNET hSession = WinHttpOpen(L"LabManager-Server-OTA/1.0",
+  HINTERNET hSession = WinHttpOpen(L"LabManager-Server-OTA/1.1",
                                    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nullptr, nullptr, 0);
   if (!hSession) return result;
+  WinHttpSetTimeouts(hSession, 4000, 4000, 8000, 8000);
   HINTERNET hConnect = WinHttpConnect(hSession, host, INTERNET_DEFAULT_HTTPS_PORT, 0);
   if (hConnect) {
     HINTERNET hReq = WinHttpOpenRequest(hConnect, L"GET", path, nullptr, WINHTTP_NO_REFERER,
@@ -266,15 +357,17 @@ bool DownloadLatestAgentFromGithub(std::string& outSha256, std::string& outVersi
     std::string v = lm::JsonGetString(verJson, "version");
     if (!v.empty()) outVersion = v;
   }
-  if (outVersion.empty()) outVersion = kCurrentServerVersion;
+  if (outVersion.empty()) outVersion = lm::kAppVersion;
 
-  std::wstring dir = lm::GetCurrentExecutableDir() + L"\\updates";
+  std::wstring dir = g_dataDir + L"\\updates";
   CreateDirectoryW(dir.c_str(), nullptr);
   std::wstring destFile = dir + L"\\lab_agent.exe";
+  std::wstring tmpFile = dir + L"\\lab_agent.tmp";
 
-  HINTERNET hSession = WinHttpOpen(L"LabManager-Server-OTA/1.0",
+  HINTERNET hSession = WinHttpOpen(L"LabManager-Server-OTA/1.1",
                                    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nullptr, nullptr, 0);
   if (!hSession) return false;
+  WinHttpSetTimeouts(hSession, 5000, 5000, 15000, 30000);
   HINTERNET hConnect = WinHttpConnect(hSession, kGithubHost, INTERNET_DEFAULT_HTTPS_PORT, 0);
   bool ok = false;
   if (hConnect) {
@@ -291,23 +384,30 @@ bool DownloadLatestAgentFromGithub(std::string& outSha256, std::string& outVersi
         WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                             nullptr, &statusCode, &len, nullptr);
         if (statusCode == 200) {
-          HANDLE hFile = CreateFileW(destFile.c_str(), GENERIC_WRITE, 0, nullptr,
+          HANDLE hFile = CreateFileW(tmpFile.c_str(), GENERIC_WRITE, 0, nullptr,
                                      CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
           if (hFile != INVALID_HANDLE_VALUE) {
             DWORD avail = 0;
+            DWORD totalBytes = 0;
             while (WinHttpQueryDataAvailable(hReq, &avail) && avail > 0) {
               std::vector<uint8_t> buf(avail);
               DWORD readBytes = 0;
               if (WinHttpReadData(hReq, buf.data(), avail, &readBytes) && readBytes > 0) {
                 DWORD written = 0;
                 WriteFile(hFile, buf.data(), readBytes, &written, nullptr);
+                totalBytes += written;
               } else {
                 break;
               }
             }
             CloseHandle(hFile);
-            outSha256 = lm::ComputeFileSha256(destFile);
-            ok = !outSha256.empty();
+            if (totalBytes > 0) {
+              MoveFileExW(tmpFile.c_str(), destFile.c_str(), MOVEFILE_REPLACE_EXISTING);
+              outSha256 = lm::ComputeFileSha256(destFile);
+              ok = !outSha256.empty();
+            } else {
+              DeleteFileW(tmpFile.c_str());
+            }
           }
         }
       }
@@ -321,9 +421,44 @@ bool DownloadLatestAgentFromGithub(std::string& outSha256, std::string& outVersi
 
 void DiscoveryThread() {
   while (!g_stopServer.load()) {
-    lm::BroadcastServerPresence(kServerPort, lm::kDiscoveryPort);
+    std::string labCode;
+    {
+      std::lock_guard<std::mutex> lock(g_cfgMutex);
+      labCode = g_labCode;
+    }
+    lm::BroadcastServerPresence(kServerPort, labCode, lm::kDiscoveryPort);
     for (int i = 0; i < 20 && !g_stopServer.load(); ++i) {
       std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+  }
+}
+
+void HeartbeatThread() {
+  while (!g_stopServer.load()) {
+    for (int i = 0; i < 100 && !g_stopServer.load(); ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    if (g_stopServer.load()) break;
+
+    for (int i = 1; i <= kMaxStations; ++i) {
+      std::lock_guard<std::mutex> lock(g_stations[i].sendMutex);
+      if (g_stations[i].online && g_stations[i].sock != INVALID_SOCKET) {
+        if (!WsSendFrame(g_stations[i].sock, 0x09, "hb", 2)) {
+          shutdown(g_stations[i].sock, SD_BOTH);
+        }
+      }
+    }
+
+    {
+      std::lock_guard<std::mutex> lock(g_dashMutex);
+      for (auto it = g_dashSockets.begin(); it != g_dashSockets.end();) {
+        if (!WsSendFrame(*it, 0x09, "hb", 2)) {
+          shutdown(*it, SD_BOTH);
+          it = g_dashSockets.erase(it);
+        } else {
+          ++it;
+        }
+      }
     }
   }
 }
@@ -331,25 +466,38 @@ void DiscoveryThread() {
 void TeacherBroadcastThread() {
   while (!g_stopServer.load()) {
     if (g_teacherBroadcasting.load()) {
-      int h = g_streamHeight.load();
-      int w = (h == 1080) ? 1920 : (h == 720 ? 1280 : 1600);
-      int q = (h == 1080) ? 80 : (h == 720 ? 68 : 75);
-      auto frame = lm::CaptureScreenJpeg(w, h, q);
-      if (!frame.empty()) {
-        BroadcastToAllStationsBinary(frame, 0);
+      bool anyOnline = false;
+      for (int i = 1; i <= kMaxStations; ++i) {
+        std::lock_guard<std::mutex> lock(g_stations[i].sendMutex);
+        if (g_stations[i].online) {
+          anyOnline = true;
+          break;
+        }
       }
-      std::this_thread::sleep_for(std::chrono::milliseconds(33));
-    } else {
-      std::this_thread::sleep_for(std::chrono::milliseconds(150));
+      if (anyOnline) {
+        int h = g_streamHeight.load();
+        int w = (h == 1080) ? 1920 : (h == 720 ? 1280 : 1600);
+        int q = (h == 1080) ? 80 : (h == 720 ? 68 : 75);
+        auto frame = lm::CaptureScreenJpeg(w, h, q);
+        if (!frame.empty()) {
+          BroadcastToAllStationsBinary(frame, 0);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(33));
+        continue;
+      }
     }
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
   }
 }
 
 void HandleStationWebSocket(SOCKET sock, int stationId, const std::string& clientIp) {
+  ConfigureSocketDefaults(sock, 25000, 2000);
+
   {
     std::lock_guard<std::mutex> lock(g_stations[stationId].sendMutex);
-    if (g_stations[stationId].sock != INVALID_SOCKET && g_stations[stationId].sock != sock) {
-      closesocket(g_stations[stationId].sock);
+    SOCKET oldSock = g_stations[stationId].sock;
+    if (oldSock != INVALID_SOCKET && oldSock != sock) {
+      shutdown(oldSock, SD_BOTH);
     }
     g_stations[stationId].id = stationId;
     g_stations[stationId].sock = sock;
@@ -357,18 +505,23 @@ void HandleStationWebSocket(SOCKET sock, int stationId, const std::string& clien
     g_stations[stationId].ip = clientIp;
   }
 
-  SendToStationText(stationId, std::string("{\"type\":\"net_lock\",\"restrict\":") +
-                                   (g_netLocked.load() ? "true}" : "false}"));
+  SendToStationText(stationId, BuildNetLockCommandJson());
   SendToStationText(stationId, "{\"type\":\"resolution\",\"height\":" +
                                    std::to_string(g_streamHeight.load()) + "}");
   if (g_stations[stationId].locked) {
     SendToStationText(stationId, "{\"type\":\"lock\"}");
+  }
+  if (g_zoomedStationId.load() == stationId) {
+    SendToStationText(stationId, "{\"type\":\"zoom\",\"active\":true}");
   }
   if (g_teacherBroadcasting.load() ||
       (g_studentPresentId.load() > 0 && g_studentPresentId.load() != stationId)) {
     SendToStationText(stationId, "{\"type\":\"bcast_start\"}");
   }
   NotifyDashboardsText(BuildStatusJson());
+
+  std::vector<uint8_t> msgAccum;
+  uint8_t msgOpcode = 0;
 
   while (!g_stopServer.load()) {
     uint8_t hdr[2] = {};
@@ -409,32 +562,52 @@ void HandleStationWebSocket(SOCKET sock, int stationId, const std::string& clien
     } else if (opcode == 0x09) {
       std::lock_guard<std::mutex> lock(g_stations[stationId].sendMutex);
       WsSendFrame(sock, 0x0A, payload.data(), payload.size());
-    } else if (opcode == 0x01 && fin) {
-      std::string text(reinterpret_cast<const char*>(payload.data()), payload.size());
+      continue;
+    } else if (opcode == 0x0A) {
+      continue;
+    }
+
+    if (opcode == 0x01 || opcode == 0x02) {
+      msgOpcode = opcode;
+      msgAccum = std::move(payload);
+    } else if (opcode == 0x00) {
+      if (msgAccum.size() + payload.size() > 8 * 1024 * 1024) break;
+      msgAccum.insert(msgAccum.end(), payload.begin(), payload.end());
+    } else {
+      continue;
+    }
+
+    if (!fin) continue;
+
+    if (msgOpcode == 0x01) {
+      std::string text(reinterpret_cast<const char*>(msgAccum.data()), msgAccum.size());
+      msgAccum.clear();
       std::string type = lm::JsonGetString(text, "type");
       if (type == "hello") {
-        std::string ver = lm::JsonGetString(text, "version", "1.0.0");
+        std::string ver = lm::JsonGetString(text, "version", lm::kAppVersion);
         {
           std::lock_guard<std::mutex> lock(g_stations[stationId].sendMutex);
           g_stations[stationId].version = ver;
         }
-        if (!g_otaAgentSha256.empty() && ver != g_latestAvailableVersion) {
+        if (!g_otaAgentSha256.empty() && lm::CompareSemVer(g_latestAvailableVersion, ver) > 0) {
           std::string otaCmd = "{\"type\":\"ota_update\",\"url\":\"/updates/lab_agent.exe\",\"sha256\":\"" +
-                               g_otaAgentSha256 + "\",\"version\":\"" + g_latestAvailableVersion + "\"}";
+                               g_otaAgentSha256 + "\",\"version\":\"" +
+                               lm::JsonEscape(g_latestAvailableVersion) + "\"}";
           SendToStationText(stationId, otaCmd);
         }
         NotifyDashboardsText(BuildStatusJson());
       }
-    } else if (opcode == 0x02 && fin) {
+    } else if (msgOpcode == 0x02) {
       {
         std::lock_guard<std::mutex> lock(g_stations[stationId].sendMutex);
-        g_stations[stationId].lastThumb = payload;
+        g_stations[stationId].lastThumb = msgAccum;
       }
-      NotifyDashboardsBinary(stationId, payload);
+      NotifyDashboardsBinary(stationId, msgAccum);
 
       if (g_studentPresentId.load() == stationId) {
-        BroadcastToAllStationsBinary(payload, stationId);
+        BroadcastToAllStationsBinary(msgAccum, stationId);
       }
+      msgAccum.clear();
     }
   }
 
@@ -454,12 +627,33 @@ void HandleStationWebSocket(SOCKET sock, int stationId, const std::string& clien
 }
 
 void HandleDashboardWebSocket(SOCKET sock) {
+  ConfigureSocketDefaults(sock, 25000, 2000);
+
   {
     std::lock_guard<std::mutex> lock(g_dashMutex);
     g_dashSockets.push_back(sock);
+    std::string initStatus = BuildStatusJson();
+    WsSendFrame(sock, 0x01, initStatus.data(), initStatus.size());
+
+    // Gửi ngay ảnh màn hình gần nhất của các máy đang online để giao diện hiển thị tức thì
+    for (int i = 1; i <= kMaxStations; ++i) {
+      std::vector<uint8_t> thumbCopy;
+      bool isOnline = false;
+      {
+        std::lock_guard<std::mutex> stLock(g_stations[i].sendMutex);
+        isOnline = g_stations[i].online;
+        if (isOnline && !g_stations[i].lastThumb.empty()) {
+          thumbCopy = g_stations[i].lastThumb;
+        }
+      }
+      if (isOnline && !thumbCopy.empty()) {
+        std::vector<uint8_t> pkt(1 + thumbCopy.size());
+        pkt[0] = static_cast<uint8_t>(i);
+        std::memcpy(pkt.data() + 1, thumbCopy.data(), thumbCopy.size());
+        WsSendFrame(sock, 0x02, pkt.data(), pkt.size());
+      }
+    }
   }
-  std::string initStatus = BuildStatusJson();
-  WsSendFrame(sock, 0x01, initStatus.data(), initStatus.size());
 
   while (!g_stopServer.load()) {
     uint8_t hdr[2] = {};
@@ -477,6 +671,8 @@ void HandleDashboardWebSocket(SOCKET sock) {
       len = 0;
       for (int i = 0; i < 8; ++i) len = (len << 8) | ext[i];
     }
+    if (len > 2 * 1024 * 1024) break;
+
     uint8_t mask[4] = {};
     if (masked && !RecvAll(sock, mask, 4)) break;
     std::vector<uint8_t> payload(static_cast<size_t>(len));
@@ -485,7 +681,10 @@ void HandleDashboardWebSocket(SOCKET sock) {
       for (size_t i = 0; i < payload.size(); ++i) payload[i] ^= mask[i % 4];
     }
     if (opcode == 0x08) break;
-    if (opcode == 0x09) WsSendFrame(sock, 0x0A, payload.data(), payload.size());
+    if (opcode == 0x09) {
+      std::lock_guard<std::mutex> lock(g_dashMutex);
+      WsSendFrame(sock, 0x0A, payload.data(), payload.size());
+    }
   }
 
   {
@@ -496,16 +695,28 @@ void HandleDashboardWebSocket(SOCKET sock) {
   closesocket(sock);
 }
 
-std::string ReadFileBytes(const std::wstring& path) {
-  std::ifstream ifs(path, std::ios::binary);
-  if (!ifs) return "";
-  std::ostringstream oss;
-  oss << ifs.rdbuf();
-  return oss.str();
+std::string ExtractQueryParam(const std::string& rawTarget, const std::string& param) {
+  size_t qPos = rawTarget.find('?');
+  if (qPos == std::string::npos) return "";
+  std::string query = rawTarget.substr(qPos + 1);
+  std::stringstream ss(query);
+  std::string kv;
+  while (std::getline(ss, kv, '&')) {
+    size_t eq = kv.find('=');
+    if (eq != std::string::npos && kv.substr(0, eq) == param) {
+      return kv.substr(eq + 1);
+    }
+  }
+  return "";
 }
 
 void SendHttpResponse(SOCKET s, int code, const std::string& contentType, const std::string& body) {
-  std::string statusText = (code == 200) ? "OK" : (code == 404 ? "Not Found" : "Bad Request");
+  std::string statusText = "OK";
+  if (code == 403) statusText = "Forbidden";
+  else if (code == 404) statusText = "Not Found";
+  else if (code == 500) statusText = "Internal Server Error";
+  else if (code >= 400) statusText = "Bad Request";
+
   std::ostringstream hdr;
   hdr << "HTTP/1.1 " << code << " " << statusText << "\r\n"
       << "Content-Type: " << contentType << "\r\n"
@@ -519,20 +730,28 @@ void SendHttpResponse(SOCKET s, int code, const std::string& contentType, const 
 }
 
 void HandleClientConnection(SOCKET clientSock, std::string clientIp) {
-  std::string reqHeader;
-  char ch = 0;
-  while (reqHeader.size() < 16384) {
-    int n = recv(clientSock, &ch, 1, 0);
+  ConfigureSocketDefaults(clientSock, 5000, 5000);
+
+  std::string reqBuf;
+  size_t hdrEnd = std::string::npos;
+  char chunk[4096];
+  while (reqBuf.size() < 32768) {
+    int n = recv(clientSock, chunk, sizeof(chunk), 0);
     if (n <= 0) {
       closesocket(clientSock);
       return;
     }
-    reqHeader.push_back(ch);
-    if (reqHeader.size() >= 4 &&
-        reqHeader.compare(reqHeader.size() - 4, 4, "\r\n\r\n") == 0) {
-      break;
-    }
+    reqBuf.append(chunk, static_cast<size_t>(n));
+    hdrEnd = reqBuf.find("\r\n\r\n");
+    if (hdrEnd != std::string::npos) break;
   }
+  if (hdrEnd == std::string::npos) {
+    closesocket(clientSock);
+    return;
+  }
+
+  std::string reqHeader = reqBuf.substr(0, hdrEnd + 4);
+  std::string leftover = reqBuf.substr(hdrEnd + 4);
 
   std::istringstream iss(reqHeader);
   std::string method, rawTarget, httpVer;
@@ -552,36 +771,65 @@ void HandleClientConnection(SOCKET clientSock, std::string clientIp) {
       std::string k = line.substr(0, colon);
       std::string v = line.substr(colon + 1);
       while (!v.empty() && v.front() == ' ') v.erase(v.begin());
-      std::transform(k.begin(), k.end(), k.begin(), ::tolower);
+      std::transform(k.begin(), k.end(), k.begin(),
+                     [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
       headers[k] = v;
     }
   }
 
-  std::string body;
+  std::string body = std::move(leftover);
   if (headers.count("content-length")) {
     size_t bodyLen = static_cast<size_t>(std::strtoull(headers["content-length"].c_str(), nullptr, 10));
-    if (bodyLen > 0 && bodyLen <= 2 * 1024 * 1024) {
+    if (bodyLen > 4 * 1024 * 1024) {
+      SendHttpResponse(clientSock, 400, "text/plain", "Payload too large");
+      closesocket(clientSock);
+      return;
+    }
+    if (body.size() < bodyLen) {
+      size_t oldSz = body.size();
       body.resize(bodyLen);
-      RecvAll(clientSock, body.data(), bodyLen);
+      if (!RecvAll(clientSock, body.data() + oldSz, bodyLen - oldSz)) {
+        closesocket(clientSock);
+        return;
+      }
+    } else if (body.size() > bodyLen) {
+      body.resize(bodyLen);
     }
   }
 
   if (headers.count("sec-websocket-key")) {
-    std::string acceptKey = ComputeWebSocketAccept(headers["sec-websocket-key"]);
-    std::string hs =
-        "HTTP/1.1 101 Switching Protocols\r\n"
-        "Upgrade: websocket\r\n"
-        "Connection: Upgrade\r\n"
-        "Sec-WebSocket-Accept: " + acceptKey + "\r\n\r\n";
-    SendAll(clientSock, hs.data(), hs.size());
-
     if (path == "/ws/dashboard") {
+      std::string acceptKey = ComputeWebSocketAccept(headers["sec-websocket-key"]);
+      std::string hs =
+          "HTTP/1.1 101 Switching Protocols\r\n"
+          "Upgrade: websocket\r\n"
+          "Connection: Upgrade\r\n"
+          "Sec-WebSocket-Accept: " + acceptKey + "\r\n\r\n";
+      SendAll(clientSock, hs.data(), hs.size());
       HandleDashboardWebSocket(clientSock);
       return;
     }
     if (path.rfind("/ws/", 0) == 0) {
       int stId = std::atoi(path.substr(4).c_str());
+      std::string expectedCode;
+      {
+        std::lock_guard<std::mutex> lock(g_cfgMutex);
+        expectedCode = g_labCode;
+      }
+      std::string token = ExtractQueryParam(rawTarget, "token");
+      if (!expectedCode.empty() && token != expectedCode) {
+        SendHttpResponse(clientSock, 403, "text/plain", "Invalid lab token");
+        closesocket(clientSock);
+        return;
+      }
       if (stId >= 1 && stId <= kMaxStations) {
+        std::string acceptKey = ComputeWebSocketAccept(headers["sec-websocket-key"]);
+        std::string hs =
+            "HTTP/1.1 101 Switching Protocols\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            "Sec-WebSocket-Accept: " + acceptKey + "\r\n\r\n";
+        SendAll(clientSock, hs.data(), hs.size());
         HandleStationWebSocket(clientSock, stId, clientIp);
         return;
       }
@@ -600,32 +848,17 @@ void HandleClientConnection(SOCKET clientSock, std::string clientIp) {
     std::string html = ReadFileBytes(exeDir + L"\\web\\sodo.html");
     if (html.empty()) html = "<h1>Missing web/sodo.html</h1>";
     SendHttpResponse(clientSock, 200, "text/html; charset=utf-8", html);
-  } else if (path == "/pac/block") {
-    std::string pac =
-    "function FindProxyForURL(url, host) {\n"
-    "  if (isPlainHostName(host) ||\n"
-    "      shExpMatch(host, \"10.*\") ||\n"
-    "      shExpMatch(host, \"192.168.*\") ||\n"
-    "      shExpMatch(host, \"172.16.*\") ||\n"
-    "      dnsDomainIs(host, \".instructure.com\") ||\n"
-    "      shExpMatch(host, \"*.instructure.com\") ||\n"
-    "      shExpMatch(host, \"*.instructuremedia.com\") ||\n"
-    "      shExpMatch(host, \"*.inscloudgate.net\") ||\n"
-    "      shExpMatch(host, \"*.cloudfront.net\") ||\n"
-    "      shExpMatch(host, \"*.canvas-user-content.com\") ||\n"
-    "      shExpMatch(host, \"*.amazonaws.com\") ||\n"
-    "      shExpMatch(host, \"*.gstatic.com\") ||\n"
-    "      shExpMatch(host, \"*.googleapis.com\")) {\n"
-    "    return \"DIRECT\";\n"
-    "  }\n"
-    "  return \"PROXY 127.0.0.1:65535\";\n"
-    "}\n";
-    SendHttpResponse(clientSock, 200, "application/x-ns-proxy-autoconfig", pac);
-  } else if (path == "/pac/open") {
-    std::string pac = "function FindProxyForURL(url, host) { return 'DIRECT'; }\n";
+  } else if (path == "/pac/block" || path == "/pac/open") {
+    std::string wl;
+    {
+      std::lock_guard<std::mutex> lock(g_cfgMutex);
+      wl = g_whitelistCsv;
+    }
+    std::string pac = lm::BuildPacScript(path == "/pac/block", "", wl);
     SendHttpResponse(clientSock, 200, "application/x-ns-proxy-autoconfig", pac);
   } else if (path == "/updates/lab_agent.exe") {
-    std::string bin = ReadFileBytes(exeDir + L"\\updates\\lab_agent.exe");
+    std::string bin = ReadFileBytes(g_dataDir + L"\\updates\\lab_agent.exe");
+    if (bin.empty()) bin = ReadFileBytes(exeDir + L"\\updates\\lab_agent.exe");
     if (bin.empty()) {
       SendHttpResponse(clientSock, 404, "text/plain", "No update staged");
     } else {
@@ -633,6 +866,25 @@ void HandleClientConnection(SOCKET clientSock, std::string clientIp) {
     }
   } else if (path == "/api/status") {
     SendHttpResponse(clientSock, 200, "application/json; charset=utf-8", BuildStatusJson());
+  } else if (path == "/api/config") {
+    if (method == "POST") {
+      {
+        std::lock_guard<std::mutex> lock(g_cfgMutex);
+        std::string name = lm::JsonGetString(body, "lab_name");
+        if (!name.empty()) g_labName = name;
+        if (body.find("\"lab_code\"") != std::string::npos) {
+          g_labCode = lm::Trim(lm::JsonGetString(body, "lab_code"));
+        }
+        std::string wl = lm::JsonGetString(body, "whitelist");
+        if (!wl.empty()) g_whitelistCsv = wl;
+      }
+      SaveServerConfig();
+      BroadcastToAllStationsText(BuildNetLockCommandJson());
+      NotifyDashboardsText(BuildStatusJson());
+      SendHttpResponse(clientSock, 200, "application/json; charset=utf-8", "{\"ok\":true}");
+    } else {
+      SendHttpResponse(clientSock, 200, "application/json; charset=utf-8", BuildConfigJson());
+    }
   } else if (path == "/api/command" && method == "POST") {
     std::string action = lm::JsonGetString(body, "action");
     int target = lm::JsonGetInt(body, "target", 0);
@@ -652,8 +904,8 @@ void HandleClientConnection(SOCKET clientSock, std::string clientIp) {
     } else if (action == "net_lock") {
       bool restrict = lm::JsonGetBool(body, "restrict", true);
       g_netLocked.store(restrict);
-      BroadcastToAllStationsText(std::string("{\"type\":\"net_lock\",\"restrict\":") +
-                                 (restrict ? "true}" : "false}"));
+      SaveServerConfig();
+      BroadcastToAllStationsText(BuildNetLockCommandJson());
     } else if (action == "toast") {
       std::string title = lm::JsonGetString(body, "title", "THÔNG BÁO TỪ GIÁO VIÊN");
       std::string text = lm::JsonGetString(body, "text");
@@ -686,6 +938,7 @@ void HandleClientConnection(SOCKET clientSock, std::string clientIp) {
       int h = lm::JsonGetInt(body, "height", 900);
       if (h != 720 && h != 900 && h != 1080) h = 900;
       g_streamHeight.store(h);
+      SaveServerConfig();
       BroadcastToAllStationsText("{\"type\":\"resolution\",\"height\":" + std::to_string(h) + "}");
     } else if (action == "shutdown" || action == "restart") {
       std::string cmd = std::string("{\"type\":\"") + action + "\"}";
@@ -693,7 +946,14 @@ void HandleClientConnection(SOCKET clientSock, std::string clientIp) {
       else SendToStationText(target, cmd);
     } else if (action == "ota_sync") {
       std::string sha, ver;
-      if (DownloadLatestAgentFromGithub(sha, ver)) {
+      bool downloaded = DownloadLatestAgentFromGithub(sha, ver);
+      if (!downloaded) {
+        std::wstring localPath = g_dataDir + L"\\updates\\lab_agent.exe";
+        sha = lm::ComputeFileSha256(localPath);
+        ver = lm::kAppVersion;
+        downloaded = !sha.empty();
+      }
+      if (downloaded) {
         g_otaAgentSha256 = sha;
         g_latestAvailableVersion = ver;
         std::string otaCmd = "{\"type\":\"ota_update\",\"url\":\"/updates/lab_agent.exe\",\"sha256\":\"" +
@@ -705,13 +965,17 @@ void HandleClientConnection(SOCKET clientSock, std::string clientIp) {
     NotifyDashboardsText(BuildStatusJson());
     SendHttpResponse(clientSock, 200, "application/json", "{\"ok\":true}");
   } else if (path == "/api/sodo") {
-    std::wstring sodoJsonPath = exeDir + L"\\students_map.json";
+    std::wstring primaryPath = g_dataDir + L"\\students_map.json";
+    std::wstring legacyPath = exeDir + L"\\students_map.json";
     if (method == "POST") {
-      std::ofstream ofs(sodoJsonPath, std::ios::binary);
-      ofs << body;
-      SendHttpResponse(clientSock, 200, "application/json", "{\"ok\":true}");
+      if (WriteFileBytes(primaryPath, body)) {
+        SendHttpResponse(clientSock, 200, "application/json", "{\"ok\":true}");
+      } else {
+        SendHttpResponse(clientSock, 500, "application/json", "{\"ok\":false}");
+      }
     } else {
-      std::string data = ReadFileBytes(sodoJsonPath);
+      std::string data = ReadFileBytes(primaryPath);
+      if (data.empty()) data = ReadFileBytes(legacyPath);
       if (data.empty()) data = "{}";
       SendHttpResponse(clientSock, 200, "application/json; charset=utf-8", data);
     }
@@ -726,15 +990,24 @@ void HandleClientConnection(SOCKET clientSock, std::string clientIp) {
 
 int main() {
   SetConsoleOutputCP(CP_UTF8);
+  lm::EnableDpiAwareness();
+
   WSADATA wsa{};
   if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
     printf("Loi khoi tao Winsock2.\n");
     return 1;
   }
 
+  g_dataDir = lm::GetServerDataDir();
+  LoadServerConfig();
+
+  // Nếu có sẵn gói OTA cục bộ thì nạp SHA-256 trước
+  std::string localSha = lm::ComputeFileSha256(g_dataDir + L"\\updates\\lab_agent.exe");
+  if (!localSha.empty()) {
+    g_otaAgentSha256 = localSha;
+  }
+
   lm::InitGraphics();
-  lm::SystemConfig sysCfg = lm::LoadSystemConfig();
-  g_authToken = sysCfg.auth_token;
 
   SOCKET listenSock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
   if (listenSock == INVALID_SOCKET) {
@@ -758,10 +1031,12 @@ int main() {
   }
 
   std::thread discThread(DiscoveryThread);
+  std::thread hbThread(HeartbeatThread);
   std::thread bcastThread(TeacherBroadcastThread);
 
   printf("==========================================================\n");
-  printf("  LabManager-CGen Server v%s dang chay tai cong %d\n", kCurrentServerVersion, kServerPort);
+  printf("  LabManager-CGen Server v%s dang chay tai cong %d\n", lm::kAppVersion, kServerPort);
+  printf("  Thu muc du lieu: %s\n", lm::WideToUtf8(g_dataDir).c_str());
   printf("  Mo trinh duyet: http://localhost:%d\n", kServerPort);
   printf("==========================================================\n");
 
@@ -781,6 +1056,7 @@ int main() {
   g_stopServer.store(true);
   closesocket(listenSock);
   if (discThread.joinable()) discThread.join();
+  if (hbThread.joinable()) hbThread.join();
   if (bcastThread.joinable()) bcastThread.join();
   lm::ShutdownGraphics();
   WSACleanup();

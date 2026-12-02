@@ -3,7 +3,10 @@
 #include <windows.h>
 
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
+#include <sstream>
+#include <tuple>
 
 namespace lm {
 
@@ -25,6 +28,46 @@ std::string WideToUtf8(const std::wstring& wide) {
   WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
                       out.data(), len, nullptr, nullptr);
   return out;
+}
+
+std::string Trim(const std::string& s) {
+  size_t start = 0;
+  while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) {
+    ++start;
+  }
+  size_t end = s.size();
+  while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1]))) {
+    --end;
+  }
+  return s.substr(start, end - start);
+}
+
+std::vector<std::string> SplitCsv(const std::string& csv) {
+  std::vector<std::string> items;
+  std::stringstream ss(csv);
+  std::string item;
+  while (std::getline(ss, item, ',')) {
+    std::string t = Trim(item);
+    if (!t.empty()) items.push_back(t);
+  }
+  return items;
+}
+
+int CompareSemVer(const std::string& a, const std::string& b) {
+  auto parse = [](const std::string& v) {
+    int parts[3] = {0, 0, 0};
+    std::stringstream ss(v);
+    std::string seg;
+    for (int i = 0; i < 3 && std::getline(ss, seg, '.'); ++i) {
+      parts[i] = std::atoi(seg.c_str());
+    }
+    return std::tuple<int, int, int>(parts[0], parts[1], parts[2]);
+  };
+  auto va = parse(a);
+  auto vb = parse(b);
+  if (va < vb) return -1;
+  if (va > vb) return 1;
+  return 0;
 }
 
 std::string JsonEscape(const std::string& raw) {
@@ -55,22 +98,51 @@ std::string JsonEscape(const std::string& raw) {
 
 namespace {
 
+// Quét qua các trường JSON cấp 1 (bỏ qua nội dung bên trong chuỗi giá trị hoặc object lồng)
 size_t FindKeyValuePos(const std::string& json, const std::string& key) {
-  std::string needle = "\"" + key + "\"";
-  size_t pos = 0;
-  while ((pos = json.find(needle, pos)) != std::string::npos) {
-    size_t afterKey = pos + needle.size();
-    while (afterKey < json.size() && std::isspace(static_cast<unsigned char>(json[afterKey]))) {
-      ++afterKey;
+  size_t i = 0;
+  size_t n = json.size();
+  int depth = 0;
+
+  while (i < n) {
+    char c = json[i];
+    if (c == '{' || c == '[') {
+      ++depth;
+      ++i;
+      continue;
     }
-    if (afterKey < json.size() && json[afterKey] == ':') {
-      size_t valPos = afterKey + 1;
-      while (valPos < json.size() && std::isspace(static_cast<unsigned char>(json[valPos]))) {
-        ++valPos;
+    if (c == '}' || c == ']') {
+      --depth;
+      ++i;
+      continue;
+    }
+    if (c == '\"') {
+      size_t strStart = i + 1;
+      size_t j = strStart;
+      while (j < n) {
+        if (json[j] == '\\' && j + 1 < n) {
+          j += 2;
+        } else if (json[j] == '\"') {
+          break;
+        } else {
+          ++j;
+        }
       }
-      return valPos;
+      std::string token = (j < n) ? json.substr(strStart, j - strStart) : "";
+      i = (j < n) ? j + 1 : n;
+
+      size_t k = i;
+      while (k < n && std::isspace(static_cast<unsigned char>(json[k]))) ++k;
+      if (k < n && json[k] == ':') {
+        size_t valPos = k + 1;
+        while (valPos < n && std::isspace(static_cast<unsigned char>(json[valPos]))) ++valPos;
+        if (depth <= 1 && token == key) {
+          return valPos;
+        }
+      }
+      continue;
     }
-    pos = afterKey;
+    ++i;
   }
   return std::string::npos;
 }
@@ -91,6 +163,8 @@ std::string JsonGetString(const std::string& json, const std::string& key,
         case '\"': result.push_back('\"'); break;
         case '\\': result.push_back('\\'); break;
         case '/':  result.push_back('/'); break;
+        case 'b':  result.push_back('\b'); break;
+        case 'f':  result.push_back('\f'); break;
         case 'n':  result.push_back('\n'); break;
         case 'r':  result.push_back('\r'); break;
         case 't':  result.push_back('\t'); break;

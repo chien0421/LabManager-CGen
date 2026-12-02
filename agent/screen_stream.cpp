@@ -1,4 +1,4 @@
-// Chup man hinh 60FPS (DXGI / GDI+ co ve con tro chuot) & trinh chieu GV/HS
+// Chup man hinh 60FPS (GDI+ co ve con tro chuot) & trinh chieu GV/HS (double-buffered, giu ty le khung hinh)
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -212,12 +212,22 @@ LRESULT CALLBACK BroadcastViewer::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LP
       HDC hdc = BeginPaint(hwnd, &ps);
       RECT rc;
       GetClientRect(hwnd, &rc);
+      int dstW = rc.right - rc.left;
+      int dstH = rc.bottom - rc.top;
 
       std::vector<uint8_t> jpegCopy;
       if (g_viewerInst) {
         std::lock_guard<std::mutex> lock(g_viewerInst->frameMutex_);
         jpegCopy = g_viewerInst->currentJpeg_;
       }
+
+      HDC memDC = CreateCompatibleDC(hdc);
+      HBITMAP memBmp = CreateCompatibleBitmap(hdc, std::max(1, dstW), std::max(1, dstH));
+      HGDIOBJ oldBmp = SelectObject(memDC, memBmp);
+
+      HBRUSH bg = CreateSolidBrush(RGB(10, 15, 28));
+      FillRect(memDC, &rc, bg);
+      DeleteObject(bg);
 
       if (!jpegCopy.empty()) {
         HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, jpegCopy.size());
@@ -229,10 +239,18 @@ LRESULT CALLBACK BroadcastViewer::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LP
             IStream* stream = nullptr;
             if (CreateStreamOnHGlobal(hMem, TRUE, &stream) == S_OK && stream) {
               Gdiplus::Bitmap bmp(stream);
-              if (bmp.GetLastStatus() == Gdiplus::Ok) {
-                Gdiplus::Graphics gfx(hdc);
+              if (bmp.GetLastStatus() == Gdiplus::Ok && bmp.GetWidth() > 0 && bmp.GetHeight() > 0) {
+                double sx = static_cast<double>(dstW) / bmp.GetWidth();
+                double sy = static_cast<double>(dstH) / bmp.GetHeight();
+                double scale = std::min(sx, sy);
+                int drawW = std::max(1, static_cast<int>(bmp.GetWidth() * scale));
+                int drawH = std::max(1, static_cast<int>(bmp.GetHeight() * scale));
+                int drawX = (dstW - drawW) / 2;
+                int drawY = (dstH - drawH) / 2;
+
+                Gdiplus::Graphics gfx(memDC);
                 gfx.SetInterpolationMode(Gdiplus::InterpolationModeBilinear);
-                gfx.DrawImage(&bmp, 0, 0, rc.right - rc.left, rc.bottom - rc.top);
+                gfx.DrawImage(&bmp, drawX, drawY, drawW, drawH);
               }
               stream->Release();
             } else {
@@ -242,11 +260,12 @@ LRESULT CALLBACK BroadcastViewer::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LP
             GlobalFree(hMem);
           }
         }
-      } else {
-        HBRUSH bg = CreateSolidBrush(RGB(10, 15, 28));
-        FillRect(hdc, &rc, bg);
-        DeleteObject(bg);
       }
+
+      BitBlt(hdc, 0, 0, dstW, dstH, memDC, 0, 0, SRCCOPY);
+      SelectObject(memDC, oldBmp);
+      DeleteObject(memBmp);
+      DeleteDC(memDC);
 
       EndPaint(hwnd, &ps);
       return 0;

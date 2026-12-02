@@ -4,7 +4,10 @@
 #include <wincrypt.h>
 #include <wininet.h>
 
+#include <algorithm>
+#include <cctype>
 #include <cstdio>
+#include <sstream>
 #include <vector>
 
 namespace lm {
@@ -42,7 +45,7 @@ std::wstring ReadRegString(HKEY root, const wchar_t* subKey, const wchar_t* name
   if (RegOpenKeyExW(root, subKey, 0, KEY_READ | KEY_WOW64_64KEY, &hKey) != ERROR_SUCCESS) {
     return defVal;
   }
-  wchar_t buf[512] = {};
+  wchar_t buf[2048] = {};
   DWORD size = sizeof(buf);
   DWORD type = 0;
   LONG rc = RegQueryValueExW(hKey, name, nullptr, &type, reinterpret_cast<BYTE*>(buf), &size);
@@ -74,6 +77,28 @@ void ApplyBrowserPolicy(const wchar_t* policyPath, const std::wstring& pacUrl) {
   WriteRegString(HKEY_LOCAL_MACHINE, policyPath, L"DnsOverHttpsMode", L"off");
 }
 
+std::string NormalizeDomainPattern(std::string raw) {
+  raw = Trim(raw);
+  std::transform(raw.begin(), raw.end(), raw.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  if (raw.rfind("https://", 0) == 0) raw = raw.substr(8);
+  else if (raw.rfind("http://", 0) == 0) raw = raw.substr(7);
+  size_t slash = raw.find('/');
+  if (slash != std::string::npos) raw = raw.substr(0, slash);
+  size_t colon = raw.find(':');
+  if (colon != std::string::npos) raw = raw.substr(0, colon);
+  if (raw.rfind("*.", 0) == 0) raw = raw.substr(2);
+  if (!raw.empty() && raw.front() == '.') raw = raw.substr(1);
+  // Loại bỏ ký tự không an toàn khỏi biểu thức PAC
+  std::string clean;
+  for (char c : raw) {
+    if (std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_') {
+      clean.push_back(c);
+    }
+  }
+  return clean;
+}
+
 }  // namespace
 
 SystemConfig LoadSystemConfig() {
@@ -83,8 +108,11 @@ SystemConfig LoadSystemConfig() {
   cfg.server_port = static_cast<uint16_t>(
       ReadRegDword(HKEY_LOCAL_MACHINE, kRegConfigPath, L"ServerPort", kDefaultServerPort));
   cfg.auth_token = WideToUtf8(ReadRegString(HKEY_LOCAL_MACHINE, kRegConfigPath, L"AuthToken", L""));
-  cfg.version = WideToUtf8(ReadRegString(HKEY_LOCAL_MACHINE, kRegConfigPath, L"Version", L"1.0.0"));
+  cfg.version = WideToUtf8(ReadRegString(HKEY_LOCAL_MACHINE, kRegConfigPath, L"Version", Utf8ToWide(kAppVersion)));
   cfg.net_locked = ReadRegDword(HKEY_LOCAL_MACHINE, kRegConfigPath, L"NetLocked", 1) != 0;
+  cfg.whitelist_csv = WideToUtf8(
+      ReadRegString(HKEY_LOCAL_MACHINE, kRegConfigPath, L"Whitelist", Utf8ToWide(kDefaultWhitelistCsv)));
+  if (cfg.whitelist_csv.empty()) cfg.whitelist_csv = kDefaultWhitelistCsv;
   return cfg;
 }
 
@@ -97,14 +125,50 @@ bool SaveSystemConfig(const SystemConfig& cfg) {
   ok &= WriteRegString(HKEY_LOCAL_MACHINE, kRegConfigPath, L"AuthToken", Utf8ToWide(cfg.auth_token));
   ok &= WriteRegString(HKEY_LOCAL_MACHINE, kRegConfigPath, L"Version", Utf8ToWide(cfg.version));
   ok &= WriteRegDword(HKEY_LOCAL_MACHINE, kRegConfigPath, L"NetLocked", cfg.net_locked ? 1 : 0);
+  ok &= WriteRegString(HKEY_LOCAL_MACHINE, kRegConfigPath, L"Whitelist",
+                       Utf8ToWide(cfg.whitelist_csv.empty() ? kDefaultWhitelistCsv : cfg.whitelist_csv));
   return ok;
 }
 
-bool ApplySystemNetPolicy(bool restrictToCanvas, const std::string& serverIp, uint16_t serverPort) {
-  std::string mode = restrictToCanvas ? "block" : "open";
-  std::wstring pacUrl = Utf8ToWide("http://" + serverIp + ":" +
-                                   std::to_string(serverPort) + "/pac/" + mode);
+std::string BuildPacScript(bool restrictNet, const std::string& serverIp,
+                           const std::string& whitelistCsv) {
+  if (!restrictNet) {
+    return "function FindProxyForURL(url, host) { return \"DIRECT\"; }\n";
+  }
 
+  std::ostringstream oss;
+  oss << "function FindProxyForURL(url, host) {\n"
+      << "  var h = host.toLowerCase();\n"
+      << "  if (isPlainHostName(h) ||\n"
+      << "      h === \"localhost\" ||\n"
+      << "      h === \"127.0.0.1\" ||\n"
+      << "      shExpMatch(h, \"10.*\") ||\n"
+      << "      shExpMatch(h, \"192.168.*\") ||\n"
+      << "      shExpMatch(h, \"172.1[6-9].*\") ||\n"
+      << "      shExpMatch(h, \"172.2[0-9].*\") ||\n"
+      << "      shExpMatch(h, \"172.3[0-1].*\")";
+
+  std::string cleanSrv = NormalizeDomainPattern(serverIp);
+  if (!cleanSrv.empty()) {
+    oss << " ||\n      h === \"" << cleanSrv << "\"";
+  }
+
+  std::vector<std::string> domains = SplitCsv(whitelistCsv.empty() ? kDefaultWhitelistCsv : whitelistCsv);
+  for (const auto& raw : domains) {
+    std::string dom = NormalizeDomainPattern(raw);
+    if (dom.empty()) continue;
+    oss << " ||\n      h === \"" << dom << "\" || shExpMatch(h, \"*." << dom << "\")";
+  }
+
+  oss << ") {\n"
+      << "    return \"DIRECT\";\n"
+      << "  }\n"
+      << "  return \"PROXY 127.0.0.1:65535\";\n"
+      << "}\n";
+  return oss.str();
+}
+
+bool ApplySystemNetPolicy(bool restrictNet, const std::wstring& pacUrl) {
   const wchar_t* winInetPol =
       L"SOFTWARE\\Policies\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
   const wchar_t* winInetHklm =
@@ -125,18 +189,14 @@ bool ApplySystemNetPolicy(bool restrictToCanvas, const std::string& serverIp, ui
   ApplyBrowserPolicy(L"SOFTWARE\\Policies\\Google\\Chrome", pacUrl);
 
   // Lưu trạng thái khóa mạng hiện tại vào cấu hình hệ thống
-  WriteRegDword(HKEY_LOCAL_MACHINE, kRegConfigPath, L"NetLocked", restrictToCanvas ? 1 : 0);
+  WriteRegDword(HKEY_LOCAL_MACHINE, kRegConfigPath, L"NetLocked", restrictNet ? 1 : 0);
 
   InternetSetOptionW(nullptr, INTERNET_OPTION_SETTINGS_CHANGED, nullptr, 0);
   InternetSetOptionW(nullptr, INTERNET_OPTION_REFRESH, nullptr, 0);
   return ok;
 }
 
-bool VerifyAndHealNetPolicy(bool restrictToCanvas, const std::string& serverIp, uint16_t serverPort) {
-  std::string mode = restrictToCanvas ? "block" : "open";
-  std::wstring expectedUrl = Utf8ToWide("http://" + serverIp + ":" +
-                                        std::to_string(serverPort) + "/pac/" + mode);
-
+bool VerifyAndHealNetPolicy(bool restrictNet, const std::wstring& pacUrl) {
   const wchar_t* winInetPol =
       L"SOFTWARE\\Policies\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
   std::wstring curWinInet = ReadRegString(HKEY_LOCAL_MACHINE, winInetPol, L"AutoConfigURL", L"");
@@ -144,10 +204,13 @@ bool VerifyAndHealNetPolicy(bool restrictToCanvas, const std::string& serverIp, 
       ReadRegString(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Policies\\Microsoft\\Edge", L"ProxyPacUrl", L"");
   std::wstring curChrome =
       ReadRegString(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Policies\\Google\\Chrome", L"ProxyPacUrl", L"");
+  DWORD edgeQuic = ReadRegDword(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Policies\\Microsoft\\Edge", L"QuicAllowed", 1);
+  DWORD chromeQuic = ReadRegDword(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Policies\\Google\\Chrome", L"QuicAllowed", 1);
 
-  if (curWinInet != expectedUrl || curEdge != expectedUrl || curChrome != expectedUrl) {
-    ApplySystemNetPolicy(restrictToCanvas, serverIp, serverPort);
-    return true;  // Đã phát hiện sai lệch và tự khôi phục
+  if (curWinInet != pacUrl || curEdge != pacUrl || curChrome != pacUrl ||
+      edgeQuic != 0 || chromeQuic != 0) {
+    ApplySystemNetPolicy(restrictNet, pacUrl);
+    return true;
   }
   return false;
 }
@@ -200,6 +263,36 @@ std::wstring GetCurrentExecutableDir() {
   std::wstring full(path, len);
   size_t pos = full.find_last_of(L"\\/");
   return (pos == std::wstring::npos) ? L"." : full.substr(0, pos);
+}
+
+std::wstring GetServerDataDir() {
+  wchar_t progData[MAX_PATH] = {};
+  DWORD len = GetEnvironmentVariableW(L"ProgramData", progData, MAX_PATH);
+  if (len > 0 && len < MAX_PATH) {
+    std::wstring dir = std::wstring(progData, len) + L"\\LabManager-CGen";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    std::wstring probe = dir + L"\\.write_test";
+    HANDLE h = CreateFileW(probe.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_HIDDEN | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (h != INVALID_HANDLE_VALUE) {
+      CloseHandle(h);
+      return dir;
+    }
+  }
+  return GetCurrentExecutableDir();
+}
+
+void EnableDpiAwareness() {
+  HMODULE hUser32 = GetModuleHandleW(L"user32.dll");
+  if (hUser32) {
+    using SetDpiCtxFn = BOOL(WINAPI*)(HANDLE);
+    auto fn = reinterpret_cast<SetDpiCtxFn>(
+        GetProcAddress(hUser32, "SetProcessDpiAwarenessContext"));
+    if (fn && fn(reinterpret_cast<HANDLE>(-4))) {  // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+      return;
+    }
+  }
+  SetProcessDPIAware();
 }
 
 }  // namespace lm

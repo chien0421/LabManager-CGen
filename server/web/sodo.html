@@ -212,6 +212,15 @@
 
     let dragState = null;
 
+    function escHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
     async function loadData() {
       try {
         const res = await fetch('/api/sodo');
@@ -228,11 +237,12 @@
     }
 
     async function persistData() {
-      await fetch('/api/sodo', {
+      const res = await fetch('/api/sodo', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(appData)
       });
+      if (!res.ok) alert('Không lưu được sơ đồ lớp (kiểm tra quyền ghi thư mục dữ liệu)!');
     }
 
     function curClass() {
@@ -273,10 +283,12 @@
       teamScoresEl.innerHTML = '';
 
       let totalAssigned = 0;
+      let totalSlots = 0;
 
       appData.desks.forEach((desk, dIdx) => {
         let deskScore = 0;
         desk.slots.forEach(pcId => {
+          totalSlots++;
           const stId = cls.seats[pcId];
           if (stId) {
             totalAssigned++;
@@ -313,7 +325,7 @@
 
         dCard.innerHTML = `
           <div class="desk-head">
-            <span>▦ ${desk.name}</span>
+            <span>▦ ${escHtml(desk.name)}</span>
             <span class="desk-score">Điểm nhóm: ${deskScore}</span>
           </div>
         `;
@@ -364,7 +376,7 @@
             box.innerHTML = `
               <button class="seat-clear" title="Bỏ khỏi ghế" onclick="unassignSeat(${pcId});event.stopPropagation();">✕</button>
               <div class="seat-pc">Máy ${String(pcId).padStart(2, '0')}</div>
-              <div class="seat-name">${stu.name}</div>
+              <div class="seat-name">${escHtml(stu.name)}</div>
               <div class="seat-meta">
                 <span>★ ${stu.score || 0}đ</span>
                 <button style="border:none;background:#dcfce7;color:#15803d;border-radius:4px;padding:1px 5px;cursor:pointer;font-weight:700;" onclick="addScore('${stu.id}', 1);event.stopPropagation();">+1</button>
@@ -384,7 +396,7 @@
         grid.appendChild(dCard);
       });
 
-      document.getElementById('assignedCount').textContent = `Đã xếp: ${totalAssigned}/36`;
+      document.getElementById('assignedCount').textContent = `Đã xếp: ${totalAssigned}/${totalSlots}`;
     }
 
     function renderRoster() {
@@ -405,7 +417,7 @@
         tr.innerHTML = `
           <td>${idx + 1}</td>
           <td>
-            <div style="font-weight:700;">${stu.name}</div>
+            <div style="font-weight:700;">${escHtml(stu.name)}</div>
             ${pc ? `<span class="tag-seat">Máy ${String(pc).padStart(2, '0')}</span>` : `<span class="tag-unassigned">(Chưa xếp)</span>`}
           </td>
           <td><input type="checkbox" ${stu.watch ? 'checked' : ''} onchange="toggleWatch('${stu.id}', this.checked)" /></td>
@@ -534,7 +546,8 @@
       Object.entries(cls.seats).forEach(([pc, stId]) => { stuToPc[stId] = pc; });
       let csv = '\uFEFFSTT,Ho va ten,Vi tri may,Diem thi dua,Theo doi\n';
       cls.students.forEach((s, i) => {
-        csv += `${i + 1},"${s.name}",${stuToPc[s.id] || 'Chua xep'},${s.score || 0},${s.watch ? 'Co' : ''}\n`;
+        const safeName = String(s.name || '').replace(/"/g, '""');
+        csv += `${i + 1},"${safeName}",${stuToPc[s.id] || 'Chua xep'},${s.score || 0},${s.watch ? 'Co' : ''}\n`;
       });
       const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
       const a = document.createElement('a');
