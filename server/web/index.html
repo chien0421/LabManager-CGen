@@ -199,7 +199,7 @@
     </div>
     <button class="btn btn-slate" onclick="openConfigModal()">⚙ Cài đặt phòng & Net</button>
     <button class="btn btn-slate" onclick="syncOta()">🚀 Cập nhật OTA</button>
-    <div style="text-align:center;font-size:10.5px;color:#64748b;margin-top:2px;" id="verLabel">LabManager-CGen v1.1.0</div>
+    <div style="text-align:center;font-size:10.5px;color:#64748b;margin-top:2px;" id="verLabel">LabManager-CGen v1.2.0</div>
   </aside>
 
   <div class="main-wrap">
@@ -249,7 +249,7 @@
           <label>Danh sách tên miền được phép truy cập khi đang Khóa Net (cách nhau bởi dấu phẩy):</label>
           <textarea id="cfgWhitelist" rows="4" placeholder="instructure.com, googleapis.com, gstatic.com..."></textarea>
           <div class="preset-row">
-            <button type="button" class="preset-chip" onclick="appendPresetDomains('instructure.com,instructuremedia.com,inscloudgate.net,cloudfront.net,canvas-user-content.com,amazonaws.com')">+ Canvas LMS</button>
+            <button type="button" class="preset-chip" onclick="appendPresetDomains('4015.instructure.com,*.instructure.com,*.canvaslms.com,*.cloudfront.net,login.microsoftonline.com,accounts.google.com,*.instructuremedia.com,*.inscloudgate.net,*.canvas-user-content.com,*.amazonaws.com')">+ Canvas LMS & SSO</button>
             <button type="button" class="preset-chip" onclick="appendPresetDomains('azota.vn')">+ Azota</button>
             <button type="button" class="preset-chip" onclick="appendPresetDomains('olm.vn')">+ OLM</button>
             <button type="button" class="preset-chip" onclick="appendPresetDomains('scratch.mit.edu')">+ Scratch</button>

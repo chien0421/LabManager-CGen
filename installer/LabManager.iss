@@ -1,5 +1,5 @@
 #define MyAppName "LabManager-CGen"
-#define MyAppVersion "1.1.0"
+#define MyAppVersion "1.2.0"
 #define MyAppPublisher "LabManager-CGen"
 #define MyAppURL "https://github.com/chien0421/LabManager-CGen"
 
@@ -56,6 +56,10 @@ Root: HKLM; Subkey: "SOFTWARE\LabManager"; ValueType: string; ValueName: "AuthTo
 Root: HKLM; Subkey: "SOFTWARE\LabManager"; ValueType: dword; ValueName: "ServerPort"; ValueData: 8000; Components: student
 Root: HKLM; Subkey: "SOFTWARE\LabManager"; ValueType: string; ValueName: "Version"; ValueData: "{#MyAppVersion}"; Components: student
 Root: HKLM; Subkey: "SOFTWARE\LabManager"; ValueType: dword; ValueName: "NetLocked"; ValueData: 1; Components: student
+Root: HKLM; Subkey: "SOFTWARE\LabManager"; ValueType: string; ValueName: "WifiSsid"; ValueData: "NSHM-STAFF"; Components: student
+Root: HKLM; Subkey: "SYSTEM\CurrentControlSet\Control\Session Manager\Power"; ValueType: dword; ValueName: "HiberbootEnabled"; ValueData: 0; Components: student
+Root: HKLM; Subkey: "SOFTWARE\Policies\Google\Chrome"; ValueType: string; ValueName: "DnsOverHttpsMode"; ValueData: "off"; Components: student
+Root: HKLM; Subkey: "SOFTWARE\Policies\Microsoft\Edge"; ValueType: string; ValueName: "DnsOverHttpsMode"; ValueData: "off"; Components: student
 
 Root: HKLM; Subkey: "SOFTWARE\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "LabManagerServer"; ValueData: """{app}\lab_server.exe"""; Components: teacher; Tasks: teacher_autostart; Flags: uninsdeletevalue
 
@@ -68,8 +72,9 @@ Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Fil
 Filename: "icacls.exe"; Parameters: """{app}"" /inheritance:r /grant:r Administrators:(OI)(CI)F SYSTEM:(OI)(CI)F Users:(OI)(CI)RX"; Components: student; Flags: runhidden waituntilterminated
 Filename: "sc.exe"; Parameters: "stop LabManagerService"; Components: student; Flags: runhidden waituntilterminated
 Filename: "sc.exe"; Parameters: "delete LabManagerService"; Components: student; Flags: runhidden waituntilterminated
-Filename: "sc.exe"; Parameters: "create LabManagerService binPath= ""\""{app}\lab_service.exe\"""" start= auto DisplayName= ""LabManager CGen Service"""; Components: student; Flags: runhidden waituntilterminated
-Filename: "sc.exe"; Parameters: "failure LabManagerService reset= 60 actions= restart/1000/restart/1000/restart/1000"; Components: student; Flags: runhidden waituntilterminated
+Filename: "sc.exe"; Parameters: "create LabManagerService binPath= ""\""{app}\lab_service.exe\"""" start= delayed-auto depend= NlaSvc DisplayName= ""LabManager CGen Service"""; Components: student; Flags: runhidden waituntilterminated
+Filename: "sc.exe"; Parameters: "failure LabManagerService reset= 86400 actions= restart/5000/restart/5000/restart/5000"; Components: student; Flags: runhidden waituntilterminated
+Filename: "sc.exe"; Parameters: "failureflag LabManagerService 1"; Components: student; Flags: runhidden waituntilterminated
 Filename: "sc.exe"; Parameters: "start LabManagerService"; Components: student; Flags: runhidden waituntilterminated
 
 Filename: "icacls.exe"; Parameters: """{commonappdata}\LabManager-CGen"" /grant Users:(OI)(CI)M /T"; Components: teacher; Flags: runhidden waituntilterminated
@@ -82,6 +87,8 @@ Filename: "{app}\lab_server.exe"; Description: "Khoi chay LabManager Server ngay
 [UninstallRun]
 Filename: "sc.exe"; Parameters: "stop LabManagerService"; Components: student; RunOnceId: "StopLabService"; Flags: runhidden waituntilterminated
 Filename: "sc.exe"; Parameters: "delete LabManagerService"; Components: student; RunOnceId: "DelLabService"; Flags: runhidden waituntilterminated
+Filename: "netsh.exe"; Parameters: "advfirewall set allprofiles firewallpolicy blockinbound,allowoutbound"; Components: student; RunOnceId: "RestoreFwPolicy"; Flags: runhidden waituntilterminated
+Filename: "netsh.exe"; Parameters: "wlan delete filter permission=denyall networktype=infrastructure"; Components: student; RunOnceId: "RestoreWifiFilter"; Flags: runhidden waituntilterminated
 
 [Code]
 var

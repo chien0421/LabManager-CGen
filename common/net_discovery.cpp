@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 namespace lm {
@@ -77,14 +79,94 @@ bool TryParseServerReply(SOCKET sock, const std::string& expectedLabCode, Discov
   out.ip = ipStr;
   out.port = static_cast<uint16_t>(JsonGetInt(payload, "port", kDefaultServerPort));
   out.lab_code = pktLab;
+  out.source = "udp";
   out.found = !out.ip.empty();
   return out.found;
 }
 
 }  // namespace
 
+bool ProbeTcpServer(const std::string& hostOrIp, uint16_t port, int timeoutMs,
+                    std::string& outResolvedIp, const std::atomic<bool>* cancelFlag) {
+  EnsureWinsock();
+  std::string target = Trim(hostOrIp);
+  if (target.empty()) return false;
+
+  addrinfo hints{};
+  hints.ai_family = AF_INET;
+  hints.ai_socktype = SOCK_STREAM;
+  std::string portStr = std::to_string(port);
+  addrinfo* res = nullptr;
+  if (getaddrinfo(target.c_str(), portStr.c_str(), &hints, &res) != 0 || !res) {
+    return false;
+  }
+
+  auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+  bool ok = false;
+
+  for (addrinfo* p = res; p != nullptr && !ok; p = p->ai_next) {
+    if (cancelFlag && cancelFlag->load()) break;
+    SOCKET s = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+    if (s == INVALID_SOCKET) continue;
+
+    u_long nb = 1;
+    ioctlsocket(s, FIONBIO, &nb);
+    int rc = connect(s, p->ai_addr, static_cast<int>(p->ai_addrlen));
+    bool connected = (rc == 0);
+
+    if (!connected && WSAGetLastError() == WSAEWOULDBLOCK) {
+      while (!connected) {
+        if (cancelFlag && cancelFlag->load()) break;
+        auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) break;
+        long remMs = static_cast<long>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
+        long sliceMs = std::min(remMs, 150L);
+
+        fd_set wfds{}, efds{};
+        FD_ZERO(&wfds);
+        FD_ZERO(&efds);
+        FD_SET(s, &wfds);
+        FD_SET(s, &efds);
+        timeval tv{sliceMs / 1000, (sliceMs % 1000) * 1000};
+        int sel = select(0, nullptr, &wfds, &efds, &tv);
+        if (sel > 0) {
+          if (FD_ISSET(s, &efds)) break;
+          if (FD_ISSET(s, &wfds)) {
+            int soErr = 0;
+            int errLen = sizeof(soErr);
+            if (getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&soErr), &errLen) == 0 &&
+                soErr == 0) {
+              connected = true;
+            }
+            break;
+          }
+        } else if (sel < 0) {
+          break;
+        }
+      }
+    }
+
+    if (connected) {
+      char ipStr[INET_ADDRSTRLEN] = {};
+      auto* sin = reinterpret_cast<sockaddr_in*>(p->ai_addr);
+      if (inet_ntop(AF_INET, &sin->sin_addr, ipStr, sizeof(ipStr))) {
+        outResolvedIp = ipStr;
+      } else {
+        outResolvedIp = target;
+      }
+      ok = true;
+    }
+    closesocket(s);
+  }
+
+  freeaddrinfo(res);
+  return ok;
+}
+
 DiscoveredServer DiscoverServerUdp(uint16_t discoveryPort, int timeoutMs,
-                                   const std::string& expectedLabCode) {
+                                   const std::string& expectedLabCode,
+                                   const std::atomic<bool>* cancelFlag) {
   EnsureWinsock();
   DiscoveredServer res;
 
@@ -133,21 +215,27 @@ DiscoveredServer DiscoverServerUdp(uint16_t discoveryPort, int timeoutMs,
   auto start = std::chrono::steady_clock::now();
   auto deadline = start + std::chrono::milliseconds(timeoutMs);
   bool secondProbeSent = false;
+  bool thirdProbeSent = false;
 
   while (true) {
+    if (cancelFlag && cancelFlag->load()) break;
     auto now = std::chrono::steady_clock::now();
     if (now >= deadline) break;
 
-    if (!secondProbeSent && sockProbe != INVALID_SOCKET &&
-        std::chrono::duration_cast<std::chrono::milliseconds>(now - start).count() >= 450) {
+    auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - start).count();
+    if (!secondProbeSent && sockProbe != INVALID_SOCKET && elapsed >= 450) {
       SendUdpToAllBroadcasts(sockProbe, probeMsg, discoveryPort);
       secondProbeSent = true;
+    }
+    if (!thirdProbeSent && sockProbe != INVALID_SOCKET && elapsed >= 1200) {
+      SendUdpToAllBroadcasts(sockProbe, probeMsg, discoveryPort);
+      thirdProbeSent = true;
     }
 
     long remMs = static_cast<long>(
         std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
     if (remMs <= 0) break;
-    long sliceMs = std::min(remMs, 250L);
+    long sliceMs = std::min(remMs, 150L);
 
     fd_set fds{};
     FD_ZERO(&fds);
@@ -172,6 +260,80 @@ DiscoveredServer DiscoverServerUdp(uint16_t discoveryPort, int timeoutMs,
   if (sockProbe != INVALID_SOCKET) closesocket(sockProbe);
   if (sockBcast != INVALID_SOCKET) closesocket(sockBcast);
   return res;
+}
+
+DiscoveredServer DiscoverServerParallel(const std::string& lastServerIp,
+                                        const std::string& fallbackHost,
+                                        uint16_t defaultPort,
+                                        uint16_t discoveryPort,
+                                        int timeoutMs,
+                                        const std::string& expectedLabCode,
+                                        const std::atomic<bool>* externalCancel) {
+  EnsureWinsock();
+  std::atomic<bool> localCancel{false};
+  std::mutex resMutex;
+  DiscoveredServer winner;
+
+  auto isCancelled = [&]() -> bool {
+    return localCancel.load() || (externalCancel && externalCancel->load());
+  };
+
+  // Nhánh 1: Unicast TCP 8000 song song tới LastServerIP (và fallbackHost nếu khác)
+  std::thread unicastThread([&]() {
+    std::vector<std::string> targets;
+    std::string cleanLast = Trim(lastServerIp);
+    std::string cleanFallback = Trim(fallbackHost);
+    if (!cleanLast.empty()) targets.push_back(cleanLast);
+    if (!cleanFallback.empty() && cleanFallback != cleanLast) targets.push_back(cleanFallback);
+
+    for (const auto& t : targets) {
+      if (isCancelled()) break;
+      std::string resolved;
+      if (ProbeTcpServer(t, defaultPort, std::min(timeoutMs, 1800), resolved, &localCancel)) {
+        std::lock_guard<std::mutex> lock(resMutex);
+        if (!winner.found) {
+          winner.ip = resolved;
+          winner.port = defaultPort;
+          winner.lab_code = expectedLabCode;
+          winner.source = (t == cleanLast) ? "unicast_last_ip" : "unicast_fallback";
+          winner.found = true;
+          localCancel.store(true);
+        }
+        break;
+      }
+    }
+  });
+
+  // Nhánh 2: UDP Broadcast 8888 song song
+  std::thread udpThread([&]() {
+    // Theo dõi cả externalCancel thông qua một cờ tổng hợp
+    std::atomic<bool> udpCancel{false};
+    std::thread watcher([&]() {
+      while (!udpCancel.load()) {
+        if (isCancelled()) {
+          udpCancel.store(true);
+          break;
+        }
+        Sleep(50);
+      }
+    });
+
+    DiscoveredServer udpRes = DiscoverServerUdp(discoveryPort, timeoutMs, expectedLabCode, &udpCancel);
+    udpCancel.store(true);
+    if (watcher.joinable()) watcher.join();
+
+    if (udpRes.found) {
+      std::lock_guard<std::mutex> lock(resMutex);
+      if (!winner.found) {
+        winner = udpRes;
+        localCancel.store(true);
+      }
+    }
+  });
+
+  if (unicastThread.joinable()) unicastThread.join();
+  if (udpThread.joinable()) udpThread.join();
+  return winner;
 }
 
 void BroadcastServerPresence(uint16_t serverPort, const std::string& labCode,

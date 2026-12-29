@@ -85,23 +85,33 @@
     .add-row input {
       flex: 1; border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px; font-size: 13px;
     }
-    .roster-table-wrap { flex: 1; overflow-y: auto; border: 1px solid #e2e8f0; border-radius: 8px; }
+    .roster-table-wrap { flex: 1; overflow-y: auto; border: 1px solid #e2e8f0; border-radius: 8px; padding-bottom: 24px; }
     table { width: 100%; border-collapse: collapse; font-size: 12px; }
-    th { background: #f8fafc; position: sticky; top: 0; padding: 7px 6px; text-align: left; border-bottom: 1px solid #e2e8f0; color: #475569; }
+    th { background: #f8fafc; position: sticky; top: 0; padding: 7px 6px; text-align: left; border-bottom: 1px solid #e2e8f0; color: #475569; z-index: 2; }
     td { padding: 6px; border-bottom: 1px solid #f1f5f9; }
     tr.stu-row { cursor: grab; }
     tr.stu-row:hover { background: #f0f9ff; }
     .tag-unassigned { color: #d97706; font-size: 11px; font-weight: 600; }
     .tag-seat { color: #0284c7; font-size: 11px; font-weight: 700; }
 
-    .floating-tools {
-      position: fixed; right: 18px; bottom: 16px; background: #1e1b4b; color: #fff;
-      border-radius: 12px; padding: 10px 14px; box-shadow: 0 10px 25px rgba(0,0,0,0.3);
-      display: flex; gap: 12px; align-items: center; z-index: 30;
+    .tools-footer {
+      background: #1e1b4b; color: #fff; padding: 8px 18px;
+      border-top: 2px solid #312e81;
+      display: flex; flex-wrap: wrap; gap: 14px; align-items: center; justify-content: space-between;
+      flex-shrink: 0;
     }
-    .timer-display { font-size: 24px; font-weight: 800; font-variant-numeric: tabular-nums; color: #fde047; }
-    .t-btns { display: flex; flex-direction: column; gap: 4px; }
-    .t-btns button { border: none; border-radius: 5px; padding: 4px 10px; font-size: 11px; font-weight: 700; cursor: pointer; }
+    .tools-footer.collapsed { padding: 4px 18px; }
+    .tools-footer.collapsed .tools-expandable { display: none; }
+    .tools-left { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+    .tools-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .timer-display { font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; color: #fde047; line-height: 1.1; }
+    .tools-footer.collapsed .timer-display { font-size: 16px; }
+    .t-btns { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+    .t-btns button, .btn-collapse-tools {
+      border: none; border-radius: 6px; padding: 6px 11px; font-size: 12px; font-weight: 700; cursor: pointer;
+    }
+    .btn-collapse-tools { background: #312e81; color: #c7d2fe; border: 1px solid #4338ca; }
+    .btn-collapse-tools:hover { background: #4338ca; color: #fff; }
   </style>
 </head>
 <body>
@@ -177,20 +187,23 @@
     </div>
   </div>
 
-  <div class="floating-tools">
-    <div>
-      <div style="font-size:10px;color:#a5b4fc;text-transform:uppercase;">Đồng hồ thực hành</div>
-      <div class="timer-display" id="timerText" onclick="setCustomTimer()" style="cursor:pointer;" title="Bấm để chỉnh số phút">05:00</div>
+  <footer class="tools-footer" id="toolsFooter">
+    <div class="tools-left">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <div style="font-size:11px;color:#a5b4fc;text-transform:uppercase;font-weight:700;">⏱ Đồng hồ thực hành</div>
+        <div class="timer-display" id="timerText" onclick="setCustomTimer()" style="cursor:pointer;" title="Bấm để chỉnh số phút">05:00</div>
+      </div>
+      <div class="t-btns tools-expandable">
+        <button id="btnTimerToggle" style="background:#f59e0b;color:#0f172a;" onclick="toggleTimer()">▶ Bắt đầu</button>
+        <button style="background:#334155;color:#fff;" onclick="resetTimer()">↺ Reset</button>
+        <button style="background:#7c3aed;color:#fff;" onclick="pickRandomStudent()">🎲 Gọi Random</button>
+        <button style="background:#e11d48;color:#fff;" onclick="spinPenalty()">🎯 Quay hình phạt</button>
+      </div>
     </div>
-    <div class="t-btns">
-      <button id="btnTimerToggle" style="background:#f59e0b;color:#0f172a;" onclick="toggleTimer()">▶ Bắt đầu</button>
-      <button style="background:#334155;color:#fff;" onclick="resetTimer()">↺ Reset</button>
+    <div class="tools-right">
+      <button id="btnToolsToggle" class="btn-collapse-tools" onclick="toggleToolsBar()">▾ Thu gọn</button>
     </div>
-    <div class="t-btns">
-      <button style="background:#7c3aed;color:#fff;" onclick="pickRandomStudent()">🎲 Gọi Random</button>
-      <button style="background:#e11d48;color:#fff;" onclick="spinPenalty()">🎯 Quay hình phạt</button>
-    </div>
-  </div>
+  </footer>
 
   <script>
     const DEFAULT_DESKS = [
@@ -615,6 +628,13 @@
       ];
       const item = list[Math.floor(Math.random() * list.length)];
       alert(`🎯 KẾT QUẢ VÒNG QUAY:\n\n👉 ${item}`);
+    }
+
+    function toggleToolsBar() {
+      const footer = document.getElementById('toolsFooter');
+      const btn = document.getElementById('btnToolsToggle');
+      const collapsed = footer.classList.toggle('collapsed');
+      btn.textContent = collapsed ? '▴ Mở rộng' : '▾ Thu gọn';
     }
 
     loadData();

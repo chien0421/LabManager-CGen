@@ -5,7 +5,9 @@ if (-not (Test-Path $cmake)) { $cmake = "cmake" }
 
 Write-Host "== [1/3] Bien dich toan bo he thong C++17 Release x64 ==" -ForegroundColor Cyan
 & $cmake -B build -A x64
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & $cmake --build build --config Release
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "== [2/3] Kiem tra va dong goi 1 file cai dat duy nhat (Inno Setup) ==" -ForegroundColor Cyan
 $isccCandidates = @(

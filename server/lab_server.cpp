@@ -96,6 +96,7 @@ void SaveServerConfig() {
   std::lock_guard<std::mutex> lock(g_cfgMutex);
   std::ostringstream oss;
   oss << "{\n"
+      << "  \"config_version\": 2,\n"
       << "  \"lab_name\": \"" << lm::JsonEscape(g_labName) << "\",\n"
       << "  \"lab_code\": \"" << lm::JsonEscape(g_labCode) << "\",\n"
       << "  \"net_locked\": " << (g_netLocked.load() ? "true" : "false") << ",\n"
@@ -108,15 +109,39 @@ void SaveServerConfig() {
 void LoadServerConfig() {
   std::string raw = ReadFileBytes(g_dataDir + L"\\server_config.json");
   if (raw.empty()) return;
-  std::lock_guard<std::mutex> lock(g_cfgMutex);
-  std::string name = lm::JsonGetString(raw, "lab_name");
-  if (!name.empty()) g_labName = name;
-  g_labCode = lm::JsonGetString(raw, "lab_code");
-  g_netLocked.store(lm::JsonGetBool(raw, "net_locked", true));
-  int h = lm::JsonGetInt(raw, "stream_height", 900);
-  if (h == 720 || h == 900 || h == 1080) g_streamHeight.store(h);
-  std::string wl = lm::JsonGetString(raw, "whitelist");
-  if (!wl.empty()) g_whitelistCsv = wl;
+  bool upgraded = false;
+  {
+    std::lock_guard<std::mutex> lock(g_cfgMutex);
+    int cfgVer = lm::JsonGetInt(raw, "config_version", 1);
+    std::string name = lm::JsonGetString(raw, "lab_name");
+    if (!name.empty()) g_labName = name;
+    g_labCode = lm::JsonGetString(raw, "lab_code");
+    g_netLocked.store(lm::JsonGetBool(raw, "net_locked", true));
+    int h = lm::JsonGetInt(raw, "stream_height", 900);
+    if (h == 720 || h == 900 || h == 1080) g_streamHeight.store(h);
+    std::string wl = lm::JsonGetString(raw, "whitelist");
+    if (!wl.empty()) g_whitelistCsv = wl;
+
+    // Nâng cấp tự động từ v1.1.0 lên v1.2.0: bổ sung đầy đủ domain SSO/OAuth của Canvas LMS
+    if (cfgVer < 2) {
+      static const char* kRequiredCanvasDomains[] = {
+          "4015.instructure.com",
+          "*.instructure.com",
+          "*.canvaslms.com",
+          "*.cloudfront.net",
+          "login.microsoftonline.com",
+          "accounts.google.com",
+      };
+      for (const char* dom : kRequiredCanvasDomains) {
+        if (g_whitelistCsv.find(dom) == std::string::npos) {
+          if (!g_whitelistCsv.empty()) g_whitelistCsv += ",";
+          g_whitelistCsv += dom;
+        }
+      }
+      upgraded = true;
+    }
+  }
+  if (upgraded) SaveServerConfig();
 }
 
 void ConfigureSocketDefaults(SOCKET s, DWORD rcvTimeoutMs, DWORD sndTimeoutMs) {
@@ -322,7 +347,7 @@ std::string BuildStatusJson() {
 
 std::string HttpGetString(const wchar_t* host, const wchar_t* path) {
   std::string result;
-  HINTERNET hSession = WinHttpOpen(L"LabManager-Server-OTA/1.1",
+  HINTERNET hSession = WinHttpOpen(L"LabManager-Server-OTA/1.2",
                                    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nullptr, nullptr, 0);
   if (!hSession) return result;
   WinHttpSetTimeouts(hSession, 4000, 4000, 8000, 8000);
@@ -364,7 +389,7 @@ bool DownloadLatestAgentFromGithub(std::string& outSha256, std::string& outVersi
   std::wstring destFile = dir + L"\\lab_agent.exe";
   std::wstring tmpFile = dir + L"\\lab_agent.tmp";
 
-  HINTERNET hSession = WinHttpOpen(L"LabManager-Server-OTA/1.1",
+  HINTERNET hSession = WinHttpOpen(L"LabManager-Server-OTA/1.2",
                                    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nullptr, nullptr, 0);
   if (!hSession) return false;
   WinHttpSetTimeouts(hSession, 5000, 5000, 15000, 30000);
@@ -578,7 +603,9 @@ void HandleStationWebSocket(SOCKET sock, int stationId, const std::string& clien
       std::string text(reinterpret_cast<const char*>(msgAccum.data()), msgAccum.size());
       msgAccum.clear();
       std::string type = lm::JsonGetString(text, "type");
-      if (type == "hello") {
+      if (type == "ping") {
+        SendToStationText(stationId, "{\"type\":\"pong\"}");
+      } else if (type == "hello") {
         std::string ver = lm::JsonGetString(text, "version", lm::kAppVersion);
         {
           std::lock_guard<std::mutex> lock(g_stations[stationId].sendMutex);

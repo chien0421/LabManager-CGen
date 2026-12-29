@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(LabManager VERSION 1.1.0 LANGUAGES CXX)
+project(LabManager VERSION 1.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -18,13 +18,13 @@ add_library(lm_common STATIC
   common/win_security.cpp
 )
 target_include_directories(lm_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(lm_common PUBLIC ws2_32 crypt32 advapi32 wininet)
+target_link_libraries(lm_common PUBLIC ws2_32 crypt32 advapi32 wininet dnsapi)
 
 # 1. Windows Service chạy ngầm quyền SYSTEM (lab_service.exe)
 add_executable(lab_service
   service/lab_service.cpp
 )
-target_link_libraries(lab_service PRIVATE lm_common wininet wtsapi32 userenv)
+target_link_libraries(lab_service PRIVATE lm_common wininet wtsapi32 userenv wlanapi)
 
 # 2. Client Agent chạy trong phiên đăng nhập user HocSinh (lab_agent.exe)
 add_executable(lab_agent WIN32
@@ -33,7 +33,7 @@ add_executable(lab_agent WIN32
   agent/screen_stream.cpp
   agent/popup_toast.cpp
 )
-target_link_libraries(lab_agent PRIVATE lm_common gdiplus d3d11 dxgi winhttp)
+target_link_libraries(lab_agent PRIVATE lm_common gdiplus d3d11 dxgi winhttp iphlpapi)
 
 # 3. Server điều khiển trên máy Giáo viên (lab_server.exe)
 add_executable(lab_server

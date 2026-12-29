@@ -135,9 +135,9 @@ LRESULT CALLBACK LockOverlay::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
 
       SelectObject(hdc, fSub);
       SetTextColor(hdc, RGB(148, 163, 184));
-      RECT r3{rc.left + 40, cy + 30, rc.right - 40, cy + 90};
+      RECT r3{rc.left + 60, cy + 30, rc.right - 60, cy + 160};
       const wchar_t* subText = g_instance ? g_instance->reason_.c_str() : L"";
-      DrawTextW(hdc, subText, -1, &r3, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+      DrawTextW(hdc, subText, -1, &r3, DT_CENTER | DT_WORDBREAK);
 
       SelectObject(hdc, oldFont);
       DeleteObject(fTitle);

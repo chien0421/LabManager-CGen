@@ -8,8 +8,9 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
-#include <winhttp.h>
+#include <iphlpapi.h>
 #include <shellapi.h>
+#include <winhttp.h>
 
 #include <atomic>
 #include <chrono>
@@ -30,6 +31,12 @@
 namespace {
 
 constexpr UINT kWmAgentCmd = WM_APP + 20;
+constexpr int64_t kHeartbeatIntervalMs = 5000;
+constexpr int64_t kHeartbeatTimeoutMs = 15000;
+constexpr int64_t kDisconnectLockDelayMs = 15000;
+constexpr int64_t kStartupGraceMs = 10000;
+constexpr wchar_t kDisconnectLockMsg[] =
+    L"Mất kết nối với hệ thống quản lý phòng máy! Vui lòng giữ nguyên Wi-Fi NSHM-STAFF và báo giáo viên.";
 
 enum class UiCommandType {
   kLock,
@@ -56,6 +63,18 @@ std::atomic<bool> g_isPresentSource{false};
 std::atomic<int> g_streamHeight{900};
 std::atomic<uint64_t> g_lastFrameHash{0};
 
+std::atomic<int64_t> g_lastPongMs{0};
+std::atomic<int64_t> g_disconnectedSinceMs{0};
+std::atomic<bool> g_teacherLocked{false};
+std::atomic<bool> g_disconnectLocked{false};
+std::mutex g_lockReasonMutex;
+std::wstring g_teacherLockReason = L"Vui lòng chú ý lắng nghe bài giảng!";
+
+HANDLE g_netChangeEvent = nullptr;
+HANDLE g_hIpIfNotif = nullptr;
+HANDLE g_hAddrNotif = nullptr;
+std::atomic<bool> g_netChangedFlag{false};
+
 HWND g_msgHwnd = nullptr;
 lm::LockOverlay g_lock;
 lm::PopupToast g_toast;
@@ -63,6 +82,34 @@ lm::BroadcastViewer g_viewer;
 
 std::mutex g_wsSendMutex;
 HINTERNET g_hWebSocket = nullptr;
+
+int64_t NowSteadyMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+bool IsCurrentUserAdmin() {
+  SID_IDENTIFIER_AUTHORITY ntAuth = SECURITY_NT_AUTHORITY;
+  PSID adminGroup = nullptr;
+  BOOL isAdmin = FALSE;
+  if (AllocateAndInitializeSid(&ntAuth, 2, SECURITY_BUILTIN_DOMAIN_RID,
+                               DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &adminGroup)) {
+    CheckTokenMembership(nullptr, adminGroup, &isAdmin);
+    FreeSid(adminGroup);
+  }
+  return isAdmin != FALSE;
+}
+
+VOID NETIOAPI_API_ OnIpInterfaceChange(PVOID, PMIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE) {
+  g_netChangedFlag.store(true);
+  if (g_netChangeEvent) SetEvent(g_netChangeEvent);
+}
+
+VOID NETIOAPI_API_ OnUnicastAddrChange(PVOID, PMIB_UNICASTIPADDRESS_ROW, MIB_NOTIFICATION_TYPE) {
+  g_netChangedFlag.store(true);
+  if (g_netChangeEvent) SetEvent(g_netChangeEvent);
+}
 
 uint64_t ComputeFnv1a64(const std::vector<uint8_t>& data) {
   uint64_t h = 14695981039346656037ULL;
@@ -100,6 +147,16 @@ bool SendServicePipeRequest(const std::string& jsonReq) {
   return std::string(resp, bytesRead).find("\"ok\":true") != std::string::npos;
 }
 
+void PersistLastServerIp(const std::string& ip, uint16_t port) {
+  if (ip.empty()) return;
+  g_cfg.last_server_ip = ip;
+  // Thử ghi trực tiếp nếu có quyền, đồng thời gửi qua Service (quyền SYSTEM) cho user chuẩn HocSinh
+  lm::SaveLastServerIp(ip);
+  std::string req = "{\"cmd\":\"save_last_server_ip\",\"ip\":\"" + lm::JsonEscape(ip) +
+                    "\",\"port\":" + std::to_string(port) + "}";
+  SendServicePipeRequest(req);
+}
+
 bool WsSendMessage(WINHTTP_WEB_SOCKET_BUFFER_TYPE type, const void* data, DWORD len) {
   std::lock_guard<std::mutex> lock(g_wsSendMutex);
   if (!g_hWebSocket || !g_wsConnected.load()) return false;
@@ -107,9 +164,9 @@ bool WsSendMessage(WINHTTP_WEB_SOCKET_BUFFER_TYPE type, const void* data, DWORD 
   return rc == NO_ERROR;
 }
 
-void WsSendText(const std::string& text) {
-  WsSendMessage(WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE,
-                text.data(), static_cast<DWORD>(text.size()));
+bool WsSendText(const std::string& text) {
+  return WsSendMessage(WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE,
+                       text.data(), static_cast<DWORD>(text.size()));
 }
 
 void WsSendBinary(const std::vector<uint8_t>& bin) {
@@ -123,7 +180,7 @@ void DownloadAndApplyOta(const std::string& urlPath, const std::string& sha256,
   std::wstring wHost = lm::Utf8ToWide(g_resolvedServerIp);
   std::wstring wPath = lm::Utf8ToWide(urlPath.empty() ? "/updates/lab_agent.exe" : urlPath);
 
-  HINTERNET hSession = WinHttpOpen(L"LabManager-Agent-OTA/1.1",
+  HINTERNET hSession = WinHttpOpen(L"LabManager-Agent-OTA/1.2",
                                    WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0);
   if (!hSession) return;
 
@@ -184,14 +241,28 @@ void DownloadAndApplyOta(const std::string& urlPath, const std::string& sha256,
 }
 
 void HandleServerTextCommand(const std::string& msg) {
+  g_lastPongMs.store(NowSteadyMs());
   std::string type = lm::JsonGetString(msg, "type");
 
-  if (type == "lock") {
+  if (type == "pong") {
+    return;
+  } else if (type == "ping") {
+    WsSendText("{\"type\":\"pong\"}");
+    return;
+  } else if (type == "lock") {
     std::string reason = lm::JsonGetString(msg, "reason", "Vui lòng chú ý lắng nghe bài giảng!");
-    auto* cmd = new UiCommand{UiCommandType::kLock, L"", lm::Utf8ToWide(reason)};
-    PostUiCommand(cmd);
+    std::wstring wReason = lm::Utf8ToWide(reason);
+    {
+      std::lock_guard<std::mutex> lock(g_lockReasonMutex);
+      g_teacherLockReason = wReason;
+    }
+    g_teacherLocked.store(true);
+    PostUiCommand(new UiCommand{UiCommandType::kLock, L"", wReason});
   } else if (type == "unlock") {
-    PostUiCommand(new UiCommand{UiCommandType::kUnlock, L"", L""});
+    g_teacherLocked.store(false);
+    if (!g_disconnectLocked.load()) {
+      PostUiCommand(new UiCommand{UiCommandType::kUnlock, L"", L""});
+    }
   } else if (type == "toast" || type == "message") {
     std::string title = lm::JsonGetString(msg, "title", "THÔNG BÁO TỪ GIÁO VIÊN");
     std::string body = lm::JsonGetString(msg, "text", lm::JsonGetString(msg, "message"));
@@ -236,6 +307,33 @@ void HandleServerTextCommand(const std::string& msg) {
       const wchar_t* args = (type == "restart") ? L"/r /t 2 /f" : L"/s /t 2 /f";
       ShellExecuteW(nullptr, L"open", L"shutdown.exe", args, nullptr, SW_HIDE);
     }
+  }
+}
+
+void DisconnectLockMonitorLoop() {
+  bool isAdmin = IsCurrentUserAdmin();
+  if (isAdmin) {
+    lm::AppendDiagnosticLog(L"agent.log",
+                            "Running under Admin account -> disconnect auto-lock bypassed for maintenance");
+    return;
+  }
+
+  // Cho phép 10 giây ổn định sau khi khởi động xong trước khi bắt đầu đếm 15 giây mất kết nối
+  g_disconnectedSinceMs.store(NowSteadyMs() + kStartupGraceMs);
+
+  while (!g_stop.load()) {
+    if (!g_wsConnected.load()) {
+      int64_t since = g_disconnectedSinceMs.load();
+      int64_t now = NowSteadyMs();
+      if (since > 0 && now >= since && (now - since) >= kDisconnectLockDelayMs) {
+        if (!g_disconnectLocked.exchange(true)) {
+          lm::AppendDiagnosticLog(L"agent.log",
+                                  "Server disconnected > 15s -> enabling lock_overlay");
+          PostUiCommand(new UiCommand{UiCommandType::kLock, L"", kDisconnectLockMsg});
+        }
+      }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
   }
 }
 
@@ -290,25 +388,48 @@ void ScreenCaptureLoop() {
 
 void NetworkLoop() {
   bool loggedFail = false;
+  bool skipUnicastOnce = false;
+
   while (!g_stop.load()) {
-    lm::DiscoveredServer disc = lm::DiscoverServerUdp(lm::kDiscoveryPort, 2200, g_cfg.auth_token);
+    int64_t cycleStart = NowSteadyMs();
+    g_netChangedFlag.store(false);
+
+    // Chạy vòng lặp tìm kiếm song song (Unicast TCP 8000 tới LastServerIP + UDP Broadcast 8888)
+    std::string cachedLastIp = skipUnicastOnce ? "" : g_cfg.last_server_ip;
+    std::string fallbackHost = skipUnicastOnce ? "" : g_cfg.server_ip;
+    skipUnicastOnce = false;
+
+    lm::DiscoveredServer disc = lm::DiscoverServerParallel(
+        cachedLastIp, fallbackHost, g_cfg.server_port, lm::kDiscoveryPort,
+        2200, g_cfg.auth_token, &g_stop);
+
     if (disc.found) {
       g_resolvedServerIp = disc.ip;
       g_resolvedServerPort = disc.port;
     } else {
-      g_resolvedServerIp = g_cfg.server_ip;
-      g_resolvedServerPort = g_cfg.server_port;
+      // Nếu chưa tìm thấy Server trong chu kỳ 3 giây này, chờ phần thời gian còn lại
+      // hoặc thức dậy NGAY LẬP TỨC khi card Wi-Fi vừa nhận IP (NotifyIpInterfaceChange)
+      int64_t elapsed = NowSteadyMs() - cycleStart;
+      int64_t waitMs = 3000 - elapsed;
+      if (waitMs > 0 && !g_stop.load() && !g_netChangedFlag.load()) {
+        if (g_netChangeEvent) {
+          WaitForSingleObject(g_netChangeEvent, static_cast<DWORD>(waitMs));
+        } else {
+          Sleep(static_cast<DWORD>(waitMs));
+        }
+      }
+      continue;
     }
 
-    HINTERNET hSession = WinHttpOpen(L"LabManager-Agent/1.1",
+    HINTERNET hSession = WinHttpOpen(L"LabManager-Agent/1.2",
                                      WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0);
     if (!hSession) {
       Sleep(1000);
       continue;
     }
 
-    DWORD timeoutMs = 30000;
-    WinHttpSetTimeouts(hSession, 4000, 4000, timeoutMs, timeoutMs);
+    DWORD timeoutMs = 20000;
+    WinHttpSetTimeouts(hSession, 3000, 3000, timeoutMs, timeoutMs);
 
     std::wstring wHost = lm::Utf8ToWide(g_resolvedServerIp);
     HINTERNET hConnect = WinHttpConnect(hSession, wHost.c_str(), g_resolvedServerPort, 0);
@@ -321,7 +442,8 @@ void NetworkLoop() {
         loggedFail = true;
       }
       WinHttpCloseHandle(hSession);
-      Sleep(1000);
+      if (g_netChangeEvent) WaitForSingleObject(g_netChangeEvent, 1500);
+      else Sleep(1500);
       continue;
     }
 
@@ -339,37 +461,96 @@ void NetworkLoop() {
                              WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
           WinHttpReceiveResponse(hRequest, nullptr)) {
         HINTERNET hWs = WinHttpWebSocketCompleteUpgrade(hRequest, 0);
-        if (!hWs && !loggedFail) {
+        if (!hWs) {
           DWORD statusCode = 0, sLen = sizeof(statusCode);
           WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                               nullptr, &statusCode, &sLen, nullptr);
-          lm::AppendDiagnosticLog(L"agent.log",
-                                  "WebSocket upgrade failed host=" + g_resolvedServerIp +
-                                  " http=" + std::to_string(statusCode) +
-                                  " err=" + std::to_string(GetLastError()));
-          loggedFail = true;
+          if (statusCode == 403 || statusCode == 404) {
+            skipUnicastOnce = true;
+          }
+          if (!loggedFail) {
+            lm::AppendDiagnosticLog(L"agent.log",
+                                    "WebSocket upgrade failed host=" + g_resolvedServerIp +
+                                    " http=" + std::to_string(statusCode) +
+                                    " err=" + std::to_string(GetLastError()));
+            loggedFail = true;
+          }
         }
         WinHttpCloseHandle(hRequest);
         hRequest = nullptr;
 
         if (hWs) {
           loggedFail = false;
+          // Lưu LastServerIP vào HKLM\SOFTWARE\LabManager khi bắt tay thành công
+          PersistLastServerIp(g_resolvedServerIp, g_resolvedServerPort);
+
           lm::AppendDiagnosticLog(L"agent.log",
                                   "Connected station=" + std::to_string(g_cfg.station_id) +
                                   " server=" + g_resolvedServerIp + ":" +
                                   std::to_string(g_resolvedServerPort) +
-                                  (disc.found ? " (UDP)" : " (fallback)"));
+                                  " (" + disc.source + ")");
           g_lastFrameHash.store(0);
+          g_lastPongMs.store(NowSteadyMs());
+          g_disconnectedSinceMs.store(0);
+
           {
             std::lock_guard<std::mutex> lock(g_wsSendMutex);
             g_hWebSocket = hWs;
             g_wsConnected.store(true);
           }
 
+          // Tự mở khóa ngay lập tức nếu trước đó bị khóa do mất kết nối > 15 giây
+          if (g_disconnectLocked.exchange(false)) {
+            lm::AppendDiagnosticLog(L"agent.log", "Reconnected -> clearing disconnect lock_overlay");
+            if (g_teacherLocked.load()) {
+              std::wstring reason;
+              {
+                std::lock_guard<std::mutex> lock(g_lockReasonMutex);
+                reason = g_teacherLockReason;
+              }
+              PostUiCommand(new UiCommand{UiCommandType::kLock, L"", reason});
+            } else {
+              PostUiCommand(new UiCommand{UiCommandType::kUnlock, L"", L""});
+            }
+          }
+
           std::string hello = "{\"type\":\"hello\",\"station_id\":" +
                               std::to_string(g_cfg.station_id) +
                               ",\"version\":\"" + lm::JsonEscape(g_cfg.version) + "\"}";
           WsSendText(hello);
+
+          // Luồng Heartbeat PING/PONG mỗi 5 giây; quá 15 giây không phản hồi -> ngắt socket & kết nối lại
+          std::atomic<bool> connAlive{true};
+          std::thread hbThread([&]() {
+            int64_t nextPingMs = NowSteadyMs() + kHeartbeatIntervalMs;
+            while (connAlive.load() && !g_stop.load()) {
+              int64_t now = NowSteadyMs();
+              if (now - g_lastPongMs.load() >= kHeartbeatTimeoutMs) {
+                lm::AppendDiagnosticLog(L"agent.log",
+                                        "Heartbeat PING/PONG timeout (>15s) -> closing stale socket");
+                std::lock_guard<std::mutex> lock(g_wsSendMutex);
+                if (g_hWebSocket == hWs) {
+                  WinHttpWebSocketShutdown(hWs,
+                                           WINHTTP_WEB_SOCKET_ENDPOINT_TERMINATED_CLOSE_STATUS,
+                                           nullptr, 0);
+                }
+                break;
+              }
+              if (now >= nextPingMs) {
+                if (!WsSendText("{\"type\":\"ping\"}")) {
+                  std::lock_guard<std::mutex> lock(g_wsSendMutex);
+                  if (g_hWebSocket == hWs) {
+                    WinHttpWebSocketShutdown(hWs,
+                                             WINHTTP_WEB_SOCKET_ENDPOINT_TERMINATED_CLOSE_STATUS,
+                                             nullptr, 0);
+                  }
+                  break;
+                }
+                nextPingMs = now + kHeartbeatIntervalMs;
+              }
+              std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            }
+          });
 
           std::vector<uint8_t> rxBuf(512 * 1024);
           std::vector<uint8_t> msgAccum;
@@ -384,6 +565,7 @@ void NetworkLoop() {
               break;
             }
 
+            g_lastPongMs.store(NowSteadyMs());
             msgAccum.insert(msgAccum.end(), rxBuf.begin(), rxBuf.begin() + bytesRead);
 
             if (bufType == WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE) {
@@ -398,11 +580,15 @@ void NetworkLoop() {
             }
           }
 
+          connAlive.store(false);
           {
             std::lock_guard<std::mutex> lock(g_wsSendMutex);
             g_wsConnected.store(false);
             g_hWebSocket = nullptr;
           }
+          if (hbThread.joinable()) hbThread.join();
+
+          g_disconnectedSinceMs.store(NowSteadyMs());
           g_isZoomed.store(false);
           g_isPresentSource.store(false);
           PostUiCommand(new UiCommand{UiCommandType::kBcastStop, L"", L""});
@@ -423,7 +609,16 @@ void NetworkLoop() {
     WinHttpCloseHandle(hConnect);
     WinHttpCloseHandle(hSession);
 
-    if (!g_stop.load()) Sleep(800);
+    if (!g_stop.load()) {
+      int64_t elapsed = NowSteadyMs() - cycleStart;
+      int64_t waitMs = 3000 - elapsed;
+      if (waitMs < 500) waitMs = 500;
+      if (g_netChangeEvent) {
+        WaitForSingleObject(g_netChangeEvent, static_cast<DWORD>(waitMs));
+      } else {
+        Sleep(static_cast<DWORD>(waitMs));
+      }
+    }
   }
 }
 
@@ -468,6 +663,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
   g_cfg = lm::LoadSystemConfig();
   lm::InitGraphics();
 
+  g_netChangeEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  NotifyIpInterfaceChange(AF_INET, OnIpInterfaceChange, nullptr, FALSE, &g_hIpIfNotif);
+  NotifyUnicastIpAddressChange(AF_INET, OnUnicastAddrChange, nullptr, FALSE, &g_hAddrNotif);
+
   WNDCLASSEXW wc{};
   wc.cbSize = sizeof(wc);
   wc.lpfnWndProc = AgentMsgWndProc;
@@ -483,6 +682,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 
   std::thread netThread(NetworkLoop);
   std::thread capThread(ScreenCaptureLoop);
+  std::thread discLockThread(DisconnectLockMonitorLoop);
 
   MSG msg{};
   while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
@@ -491,8 +691,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
   }
 
   g_stop.store(true);
+  if (g_netChangeEvent) SetEvent(g_netChangeEvent);
   if (netThread.joinable()) netThread.join();
   if (capThread.joinable()) capThread.join();
+  if (discLockThread.joinable()) discLockThread.join();
+
+  if (g_hIpIfNotif) CancelMibChangeNotify2(g_hIpIfNotif);
+  if (g_hAddrNotif) CancelMibChangeNotify2(g_hAddrNotif);
+  if (g_netChangeEvent) CloseHandle(g_netChangeEvent);
 
   g_viewer.Shutdown();
   g_toast.Shutdown();

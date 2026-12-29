@@ -1,5 +1,5 @@
 {
   "app": "LabManager",
-  "version": "1.1.0",
-  "release_notes": "Toi uu da phong may (1-64 may), PAC server noi bo + whitelist tuy chinh, heartbeat WebSocket, DPI-aware va sua bo cai"
+  "version": "1.2.0",
+  "release_notes": "Sua giao dien So do lop, khoa Net bang Windows Firewall Outbound + tat DoH, bo sung Whitelist Canvas SSO/OAuth, AppLocker/SRP chong game lau, don user la, sua loi Cold Boot + Heartbeat PING/PONG, khoa cung Wi-Fi NSHM-STAFF + tu khoa man hinh khi mat ket noi, kiem tra Python per-user"
 }
