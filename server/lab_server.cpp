@@ -23,12 +23,14 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "agent/screen_stream.h"
+#include "common/app_catalog.h"
 #include "common/net_discovery.h"
 #include "common/protocol.h"
 #include "common/win_security.h"
@@ -52,6 +54,9 @@ struct StationState {
   std::string version = lm::kAppVersion;
   std::string ip;
   std::vector<uint8_t> lastThumb;
+  std::string appsJson = "[]";
+  std::map<std::string, std::string> installState;
+  std::map<std::string, std::string> installMsg;
   std::mutex sendMutex;
 };
 
@@ -59,6 +64,13 @@ std::mutex g_cfgMutex;
 std::string g_labName = "Phòng Tin Học";
 std::string g_labCode;
 std::string g_whitelistCsv = lm::kDefaultWhitelistCsv;
+bool g_wifiLockEnabled = true;
+std::string g_wifiSsid = lm::kDefaultWifiSsid;
+std::string g_adminPasswordSalt;
+std::string g_adminPasswordHash;
+
+std::mutex g_authMutex;
+std::set<std::string> g_validSessions;
 
 StationState g_stations[kMaxStations + 1];
 
@@ -96,11 +108,15 @@ void SaveServerConfig() {
   std::lock_guard<std::mutex> lock(g_cfgMutex);
   std::ostringstream oss;
   oss << "{\n"
-      << "  \"config_version\": 2,\n"
+      << "  \"config_version\": 3,\n"
       << "  \"lab_name\": \"" << lm::JsonEscape(g_labName) << "\",\n"
       << "  \"lab_code\": \"" << lm::JsonEscape(g_labCode) << "\",\n"
       << "  \"net_locked\": " << (g_netLocked.load() ? "true" : "false") << ",\n"
       << "  \"stream_height\": " << g_streamHeight.load() << ",\n"
+      << "  \"wifi_lock_enabled\": " << (g_wifiLockEnabled ? "true" : "false") << ",\n"
+      << "  \"wifi_ssid\": \"" << lm::JsonEscape(g_wifiSsid) << "\",\n"
+      << "  \"admin_password_salt\": \"" << lm::JsonEscape(g_adminPasswordSalt) << "\",\n"
+      << "  \"admin_password_hash\": \"" << lm::JsonEscape(g_adminPasswordHash) << "\",\n"
       << "  \"whitelist\": \"" << lm::JsonEscape(g_whitelistCsv) << "\"\n"
       << "}\n";
   WriteFileBytes(g_dataDir + L"\\server_config.json", oss.str());
@@ -121,9 +137,15 @@ void LoadServerConfig() {
     if (h == 720 || h == 900 || h == 1080) g_streamHeight.store(h);
     std::string wl = lm::JsonGetString(raw, "whitelist");
     if (!wl.empty()) g_whitelistCsv = wl;
+    g_wifiLockEnabled = lm::JsonGetBool(raw, "wifi_lock_enabled", true);
+    if (raw.find("\"wifi_ssid\"") != std::string::npos) {
+      g_wifiSsid = lm::Trim(lm::JsonGetString(raw, "wifi_ssid"));
+    }
+    g_adminPasswordSalt = lm::JsonGetString(raw, "admin_password_salt");
+    g_adminPasswordHash = lm::JsonGetString(raw, "admin_password_hash");
 
-    // Nâng cấp tự động từ v1.1.0 lên v1.2.0: bổ sung đầy đủ domain SSO/OAuth của Canvas LMS
-    if (cfgVer < 2) {
+    // Nâng cấp tự động từ v1.1.0 lên v1.3.0: bổ sung đầy đủ domain SSO/OAuth của Canvas LMS
+    if (cfgVer < 3) {
       static const char* kRequiredCanvasDomains[] = {
           "4015.instructure.com",
           "*.instructure.com",
@@ -142,6 +164,69 @@ void LoadServerConfig() {
     }
   }
   if (upgraded) SaveServerConfig();
+}
+
+bool IsAuthEnabled() {
+  std::lock_guard<std::mutex> lock(g_cfgMutex);
+  return !g_adminPasswordHash.empty();
+}
+
+bool VerifyAdminPassword(const std::string& plain) {
+  std::string salt, hash;
+  {
+    std::lock_guard<std::mutex> lock(g_cfgMutex);
+    salt = g_adminPasswordSalt;
+    hash = g_adminPasswordHash;
+  }
+  if (hash.empty()) return true;
+  std::string computed = lm::ComputeStringSha256(salt + ":" + plain);
+  return _stricmp(computed.c_str(), hash.c_str()) == 0;
+}
+
+std::string ExtractCookieValue(const std::map<std::string, std::string>& headers,
+                               const std::string& cookieName) {
+  auto it = headers.find("cookie");
+  if (it == headers.end()) return "";
+  std::stringstream ss(it->second);
+  std::string part;
+  while (std::getline(ss, part, ';')) {
+    std::string t = lm::Trim(part);
+    std::string prefix = cookieName + "=";
+    if (t.rfind(prefix, 0) == 0) return t.substr(prefix.size());
+  }
+  return "";
+}
+
+bool IsRequestAuthenticated(const std::map<std::string, std::string>& headers) {
+  if (!IsAuthEnabled()) return true;
+  std::string tok = ExtractCookieValue(headers, "lm_session");
+  if (tok.empty()) {
+    auto it = headers.find("x-lab-session");
+    if (it != headers.end()) tok = lm::Trim(it->second);
+  }
+  if (tok.empty()) return false;
+  std::lock_guard<std::mutex> lock(g_authMutex);
+  return g_validSessions.count(tok) > 0;
+}
+
+std::string UrlDecode(const std::string& s) {
+  std::string out;
+  out.reserve(s.size());
+  for (size_t i = 0; i < s.size(); ++i) {
+    if (s[i] == '%' && i + 2 < s.size()) {
+      int val = 0;
+      if (sscanf_s(s.c_str() + i + 1, "%2x", &val) == 1) {
+        out.push_back(static_cast<char>(val));
+        i += 2;
+        continue;
+      }
+    } else if (s[i] == '+') {
+      out.push_back(' ');
+      continue;
+    }
+    out.push_back(s[i]);
+  }
+  return out;
 }
 
 void ConfigureSocketDefaults(SOCKET s, DWORD rcvTimeoutMs, DWORD sndTimeoutMs) {
@@ -301,23 +386,82 @@ std::string BuildNetLockCommandJson() {
          ",\"whitelist\":\"" + lm::JsonEscape(wl) + "\"}";
 }
 
+std::string BuildWifiConfigCommandJson() {
+  bool enabled = true;
+  std::string ssid;
+  {
+    std::lock_guard<std::mutex> lock(g_cfgMutex);
+    enabled = g_wifiLockEnabled;
+    ssid = g_wifiSsid;
+  }
+  return std::string("{\"type\":\"wifi_config\",\"enabled\":") +
+         (enabled ? "true" : "false") +
+         ",\"ssid\":\"" + lm::JsonEscape(ssid) + "\"}";
+}
+
+std::string BuildPackagesListJson() {
+  std::wstring pkgDir = g_dataDir + L"\\packages";
+  CreateDirectoryW(pkgDir.c_str(), nullptr);
+
+  std::ostringstream oss;
+  oss << "{\"packages_dir\":\"" << lm::JsonEscape(lm::WideToUtf8(pkgDir)) << "\",\"supported_apps\":[";
+  const auto& apps = lm::GetSupportedApps();
+  for (size_t i = 0; i < apps.size(); ++i) {
+    if (i > 0) oss << ",";
+    oss << "{\"id\":\"" << lm::JsonEscape(apps[i].id)
+        << "\",\"name\":\"" << lm::JsonEscape(apps[i].display_name)
+        << "\",\"winget_id\":\"" << lm::JsonEscape(apps[i].winget_id) << "\"}";
+  }
+  oss << "],\"files\":[";
+
+  WIN32_FIND_DATAW fd{};
+  HANDLE hFind = FindFirstFileW((pkgDir + L"\\*").c_str(), &fd);
+  bool first = true;
+  if (hFind != INVALID_HANDLE_VALUE) {
+    do {
+      if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+      std::string fname = lm::WideToUtf8(fd.cFileName);
+      if (!lm::IsSafePackageFilename(fname)) continue;
+      ULARGE_INTEGER sz{};
+      sz.LowPart = fd.nFileSizeLow;
+      sz.HighPart = fd.nFileSizeHigh;
+      std::string matched = lm::MatchPackageToAppId(fname);
+      if (!first) oss << ",";
+      first = false;
+      oss << "{\"name\":\"" << lm::JsonEscape(fname)
+          << "\",\"size\":" << sz.QuadPart
+          << ",\"app_id\":\"" << lm::JsonEscape(matched) << "\"}";
+    } while (FindNextFileW(hFind, &fd));
+    FindClose(hFind);
+  }
+  oss << "]}";
+  return oss.str();
+}
+
 std::string BuildConfigJson() {
   std::lock_guard<std::mutex> lock(g_cfgMutex);
   std::ostringstream oss;
   oss << "{\"lab_name\":\"" << lm::JsonEscape(g_labName)
       << "\",\"lab_code\":\"" << lm::JsonEscape(g_labCode)
       << "\",\"whitelist\":\"" << lm::JsonEscape(g_whitelistCsv)
-      << "\",\"max_stations\":" << kMaxStations << "}";
+      << "\",\"wifi_lock_enabled\":" << (g_wifiLockEnabled ? "true" : "false")
+      << ",\"wifi_ssid\":\"" << lm::JsonEscape(g_wifiSsid)
+      << "\",\"auth_enabled\":" << (!g_adminPasswordHash.empty() ? "true" : "false")
+      << ",\"max_stations\":" << kMaxStations << "}";
   return oss.str();
 }
 
 std::string BuildStatusJson() {
-  std::string labName, labCode, wl;
+  std::string labName, labCode, wl, wifiSsid;
+  bool wifiEnabled = true, authEnabled = false;
   {
     std::lock_guard<std::mutex> lock(g_cfgMutex);
     labName = g_labName;
     labCode = g_labCode;
     wl = g_whitelistCsv;
+    wifiEnabled = g_wifiLockEnabled;
+    wifiSsid = g_wifiSsid;
+    authEnabled = !g_adminPasswordHash.empty();
   }
 
   std::ostringstream oss;
@@ -326,7 +470,10 @@ std::string BuildStatusJson() {
       << "\",\"lab_name\":\"" << lm::JsonEscape(labName)
       << "\",\"lab_code\":\"" << lm::JsonEscape(labCode)
       << "\",\"whitelist\":\"" << lm::JsonEscape(wl)
-      << "\",\"max_stations\":" << kMaxStations
+      << "\",\"wifi_lock_enabled\":" << (wifiEnabled ? "true" : "false")
+      << ",\"wifi_ssid\":\"" << lm::JsonEscape(wifiSsid)
+      << "\",\"auth_enabled\":" << (authEnabled ? "true" : "false")
+      << ",\"max_stations\":" << kMaxStations
       << ",\"net_locked\":" << (g_netLocked.load() ? "true" : "false")
       << ",\"teacher_bcast\":" << (g_teacherBroadcasting.load() ? "true" : "false")
       << ",\"student_present\":" << g_studentPresentId.load()
@@ -339,7 +486,18 @@ std::string BuildStatusJson() {
         << ",\"online\":" << (g_stations[i].online ? "true" : "false")
         << ",\"locked\":" << (g_stations[i].locked ? "true" : "false")
         << ",\"version\":\"" << lm::JsonEscape(g_stations[i].version) << "\""
-        << ",\"ip\":\"" << lm::JsonEscape(g_stations[i].ip) << "\"}";
+        << ",\"ip\":\"" << lm::JsonEscape(g_stations[i].ip) << "\""
+        << ",\"apps\":" << (g_stations[i].appsJson.empty() ? "[]" : g_stations[i].appsJson)
+        << ",\"install_status\":{";
+    bool firstSt = true;
+    for (const auto& kv : g_stations[i].installState) {
+      if (!firstSt) oss << ",";
+      firstSt = false;
+      std::string msg = g_stations[i].installMsg.count(kv.first) ? g_stations[i].installMsg[kv.first] : "";
+      oss << "\"" << lm::JsonEscape(kv.first) << "\":{\"state\":\"" << lm::JsonEscape(kv.second)
+          << "\",\"message\":\"" << lm::JsonEscape(msg) << "\"}";
+    }
+    oss << "}}";
   }
   oss << "]}";
   return oss.str();
@@ -526,6 +684,7 @@ void HandleStationWebSocket(SOCKET sock, int stationId, const std::string& clien
   }
 
   SendToStationText(stationId, BuildNetLockCommandJson());
+  SendToStationText(stationId, BuildWifiConfigCommandJson());
   SendToStationText(stationId, "{\"type\":\"resolution\",\"height\":" +
                                    std::to_string(g_streamHeight.load()) + "}");
   if (g_stations[stationId].locked) {
@@ -618,6 +777,39 @@ void HandleStationWebSocket(SOCKET sock, int stationId, const std::string& clien
           SendToStationText(stationId, otaCmd);
         }
         NotifyDashboardsText(BuildStatusJson());
+      } else if (type == "apps_inventory") {
+        size_t pos = text.find("\"apps\":");
+        if (pos != std::string::npos) {
+          size_t startB = text.find('[', pos);
+          size_t endB = text.rfind(']');
+          if (startB != std::string::npos && endB != std::string::npos && endB > startB) {
+            std::lock_guard<std::mutex> lock(g_stations[stationId].sendMutex);
+            g_stations[stationId].appsJson = text.substr(startB, endB - startB + 1);
+          }
+          NotifyDashboardsText(BuildStatusJson());
+        }
+      } else if (type == "app_install_events") {
+        // Lưu nhanh từng sự kiện cài đặt {app_id, state, message}
+        size_t searchPos = 0;
+        bool updated = false;
+        while (true) {
+          size_t objStart = text.find("{\"app_id\"", searchPos);
+          if (objStart == std::string::npos) break;
+          size_t objEnd = text.find('}', objStart);
+          if (objEnd == std::string::npos) break;
+          std::string evObj = text.substr(objStart, objEnd - objStart + 1);
+          std::string aid = lm::JsonGetString(evObj, "app_id");
+          std::string st = lm::JsonGetString(evObj, "state");
+          std::string msg = lm::JsonGetString(evObj, "message");
+          if (!aid.empty() && !st.empty()) {
+            std::lock_guard<std::mutex> lock(g_stations[stationId].sendMutex);
+            g_stations[stationId].installState[aid] = st;
+            g_stations[stationId].installMsg[aid] = msg;
+            updated = true;
+          }
+          searchPos = objEnd + 1;
+        }
+        if (updated) NotifyDashboardsText(BuildStatusJson());
       }
     } else if (msgOpcode == 0x02) {
       {
@@ -732,9 +924,11 @@ std::string ExtractQueryParam(const std::string& rawTarget, const std::string& p
   return "";
 }
 
-void SendHttpResponse(SOCKET s, int code, const std::string& contentType, const std::string& body) {
+void SendHttpResponse(SOCKET s, int code, const std::string& contentType,
+                      const std::string& body, const std::string& extraHeaders = "") {
   std::string statusText = "OK";
-  if (code == 403) statusText = "Forbidden";
+  if (code == 401) statusText = "Unauthorized";
+  else if (code == 403) statusText = "Forbidden";
   else if (code == 404) statusText = "Not Found";
   else if (code == 500) statusText = "Internal Server Error";
   else if (code >= 400) statusText = "Bad Request";
@@ -743,12 +937,50 @@ void SendHttpResponse(SOCKET s, int code, const std::string& contentType, const 
   hdr << "HTTP/1.1 " << code << " " << statusText << "\r\n"
       << "Content-Type: " << contentType << "\r\n"
       << "Content-Length: " << body.size() << "\r\n"
-      << "Access-Control-Allow-Origin: *\r\n"
       << "Cache-Control: no-store\r\n"
+      << extraHeaders
       << "Connection: close\r\n\r\n";
   std::string h = hdr.str();
   SendAll(s, h.data(), h.size());
   if (!body.empty()) SendAll(s, body.data(), body.size());
+}
+
+void StreamFileResponse(SOCKET s, const std::wstring& path, const std::string& contentType) {
+  HANDLE hFile = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                             OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+  if (hFile == INVALID_HANDLE_VALUE) {
+    SendHttpResponse(s, 404, "text/plain", "Package not found");
+    return;
+  }
+  LARGE_INTEGER fileSize{};
+  if (!GetFileSizeEx(hFile, &fileSize) || fileSize.QuadPart <= 0) {
+    CloseHandle(hFile);
+    SendHttpResponse(s, 404, "text/plain", "Empty package");
+    return;
+  }
+
+  DWORD sndTimeout = 60000;
+  setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&sndTimeout), sizeof(sndTimeout));
+
+  std::ostringstream hdr;
+  hdr << "HTTP/1.1 200 OK\r\n"
+      << "Content-Type: " << contentType << "\r\n"
+      << "Content-Length: " << fileSize.QuadPart << "\r\n"
+      << "Cache-Control: no-store\r\n"
+      << "Connection: close\r\n\r\n";
+  std::string h = hdr.str();
+  if (!SendAll(s, h.data(), h.size())) {
+    CloseHandle(hFile);
+    return;
+  }
+
+  std::vector<char> buf(65536);
+  DWORD bytesRead = 0;
+  while (ReadFile(hFile, buf.data(), static_cast<DWORD>(buf.size()), &bytesRead, nullptr) &&
+         bytesRead > 0) {
+    if (!SendAll(s, buf.data(), bytesRead)) break;
+  }
+  CloseHandle(hFile);
 }
 
 void HandleClientConnection(SOCKET clientSock, std::string clientIp) {
@@ -799,6 +1031,91 @@ void HandleClientConnection(SOCKET clientSock, std::string clientIp) {
     }
   }
 
+  // Xử lý upload bộ cài offline dạng streaming (tối đa 600 MB) trước khi giới hạn buffer JSON 4 MB
+  if (path == "/api/packages/upload" && method == "POST") {
+    if (!IsRequestAuthenticated(headers)) {
+      SendHttpResponse(clientSock, 401, "application/json", "{\"error\":\"unauthorized\"}");
+      closesocket(clientSock);
+      return;
+    }
+    std::string fname = UrlDecode(ExtractQueryParam(rawTarget, "name"));
+    if (!lm::IsSafePackageFilename(fname)) {
+      SendHttpResponse(clientSock, 400, "application/json",
+                       "{\"ok\":false,\"error\":\"Ten file khong hop le (chi chap nhan .exe/.msi)\"}");
+      closesocket(clientSock);
+      return;
+    }
+    uint64_t contentLen = 0;
+    if (headers.count("content-length")) {
+      contentLen = std::strtoull(headers["content-length"].c_str(), nullptr, 10);
+    }
+    constexpr uint64_t kMaxPkgBytes = 600ULL * 1024ULL * 1024ULL;
+    if (contentLen == 0 || contentLen > kMaxPkgBytes) {
+      SendHttpResponse(clientSock, 400, "application/json",
+                       "{\"ok\":false,\"error\":\"Kich thuoc file khong hop le (toi da 600MB)\"}");
+      closesocket(clientSock);
+      return;
+    }
+
+    DWORD rcvTimeout = 60000;
+    setsockopt(clientSock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&rcvTimeout), sizeof(rcvTimeout));
+
+    std::wstring pkgDir = g_dataDir + L"\\packages";
+    CreateDirectoryW(pkgDir.c_str(), nullptr);
+    std::wstring finalPath = pkgDir + L"\\" + lm::Utf8ToWide(fname);
+    std::wstring tmpPath = finalPath + L".tmp";
+
+    HANDLE hFile = CreateFileW(tmpPath.c_str(), GENERIC_WRITE, 0, nullptr,
+                               CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hFile == INVALID_HANDLE_VALUE) {
+      SendHttpResponse(clientSock, 500, "application/json",
+                       "{\"ok\":false,\"error\":\"Khong ghi duoc thu muc packages\"}");
+      closesocket(clientSock);
+      return;
+    }
+
+    uint64_t remaining = contentLen;
+    bool writeOk = true;
+    if (!leftover.empty()) {
+      uint64_t take = std::min<uint64_t>(leftover.size(), remaining);
+      DWORD written = 0;
+      if (!WriteFile(hFile, leftover.data(), static_cast<DWORD>(take), &written, nullptr) || written != take) {
+        writeOk = false;
+      }
+      remaining -= take;
+    }
+
+    std::vector<char> buf(65536);
+    while (writeOk && remaining > 0) {
+      int toRead = static_cast<int>(std::min<uint64_t>(buf.size(), remaining));
+      int n = recv(clientSock, buf.data(), toRead, 0);
+      if (n <= 0) {
+        writeOk = false;
+        break;
+      }
+      DWORD written = 0;
+      if (!WriteFile(hFile, buf.data(), static_cast<DWORD>(n), &written, nullptr) ||
+          written != static_cast<DWORD>(n)) {
+        writeOk = false;
+        break;
+      }
+      remaining -= static_cast<uint64_t>(n);
+    }
+    CloseHandle(hFile);
+
+    if (writeOk && remaining == 0) {
+      MoveFileExW(tmpPath.c_str(), finalPath.c_str(), MOVEFILE_REPLACE_EXISTING);
+      SendHttpResponse(clientSock, 200, "application/json; charset=utf-8",
+                       "{\"ok\":true,\"name\":\"" + lm::JsonEscape(fname) + "\"}");
+    } else {
+      DeleteFileW(tmpPath.c_str());
+      SendHttpResponse(clientSock, 500, "application/json",
+                       "{\"ok\":false,\"error\":\"Upload bi gian doan\"}");
+    }
+    closesocket(clientSock);
+    return;
+  }
+
   std::string body = std::move(leftover);
   if (headers.count("content-length")) {
     size_t bodyLen = static_cast<size_t>(std::strtoull(headers["content-length"].c_str(), nullptr, 10));
@@ -821,6 +1138,11 @@ void HandleClientConnection(SOCKET clientSock, std::string clientIp) {
 
   if (headers.count("sec-websocket-key")) {
     if (path == "/ws/dashboard") {
+      if (!IsRequestAuthenticated(headers)) {
+        SendHttpResponse(clientSock, 401, "text/plain", "Unauthorized");
+        closesocket(clientSock);
+        return;
+      }
       std::string acceptKey = ComputeWebSocketAccept(headers["sec-websocket-key"]);
       std::string hs =
           "HTTP/1.1 101 Switching Protocols\r\n"
@@ -886,10 +1208,97 @@ void HandleClientConnection(SOCKET clientSock, std::string clientIp) {
     } else {
       SendHttpResponse(clientSock, 200, "application/octet-stream", bin);
     }
+  } else if (path.rfind("/packages/", 0) == 0) {
+    std::string fname = UrlDecode(path.substr(10));
+    if (!lm::IsSafePackageFilename(fname)) {
+      SendHttpResponse(clientSock, 400, "text/plain", "Invalid package filename");
+    } else {
+      StreamFileResponse(clientSock, g_dataDir + L"\\packages\\" + lm::Utf8ToWide(fname),
+                         "application/octet-stream");
+    }
+  } else if (path == "/api/auth") {
+    bool req = IsAuthEnabled();
+    bool authed = IsRequestAuthenticated(headers);
+    SendHttpResponse(clientSock, 200, "application/json; charset=utf-8",
+                     std::string("{\"auth_required\":") + (req ? "true" : "false") +
+                         ",\"authenticated\":" + (authed ? "true" : "false") + "}");
+  } else if (path == "/api/login" && method == "POST") {
+    std::string pw = lm::JsonGetString(body, "password");
+    if (!VerifyAdminPassword(pw)) {
+      SendHttpResponse(clientSock, 401, "application/json; charset=utf-8",
+                       "{\"ok\":false,\"error\":\"Sai mat khau quan tri\"}");
+    } else {
+      std::string tok = lm::GenerateRandomHexToken(24);
+      {
+        std::lock_guard<std::mutex> lock(g_authMutex);
+        g_validSessions.insert(tok);
+      }
+      std::string cookieHdr = "Set-Cookie: lm_session=" + tok + "; Path=/; HttpOnly; SameSite=Lax\r\n";
+      SendHttpResponse(clientSock, 200, "application/json; charset=utf-8", "{\"ok\":true}", cookieHdr);
+    }
+  } else if (path == "/api/logout" && method == "POST") {
+    std::string tok = ExtractCookieValue(headers, "lm_session");
+    if (!tok.empty()) {
+      std::lock_guard<std::mutex> lock(g_authMutex);
+      g_validSessions.erase(tok);
+    }
+    std::string clearHdr = "Set-Cookie: lm_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax\r\n";
+    SendHttpResponse(clientSock, 200, "application/json; charset=utf-8", "{\"ok\":true}", clearHdr);
+  } else if (path == "/api/password" && method == "POST") {
+    if (!IsRequestAuthenticated(headers)) {
+      SendHttpResponse(clientSock, 401, "application/json", "{\"error\":\"unauthorized\"}");
+    } else {
+      std::string curPw = lm::JsonGetString(body, "current_password");
+      std::string newPw = lm::JsonGetString(body, "new_password");
+      if (IsAuthEnabled() && !VerifyAdminPassword(curPw)) {
+        SendHttpResponse(clientSock, 403, "application/json; charset=utf-8",
+                         "{\"ok\":false,\"error\":\"Mat khau hien tai khong dung\"}");
+      } else {
+        {
+          std::lock_guard<std::mutex> lock(g_cfgMutex);
+          if (newPw.empty()) {
+            g_adminPasswordSalt.clear();
+            g_adminPasswordHash.clear();
+          } else {
+            g_adminPasswordSalt = lm::GenerateRandomHexToken(12);
+            g_adminPasswordHash = lm::ComputeStringSha256(g_adminPasswordSalt + ":" + newPw);
+          }
+        }
+        SaveServerConfig();
+        std::string extraHdr;
+        if (!newPw.empty()) {
+          std::string tok = lm::GenerateRandomHexToken(24);
+          {
+            std::lock_guard<std::mutex> lock(g_authMutex);
+            g_validSessions.clear();
+            g_validSessions.insert(tok);
+          }
+          extraHdr = "Set-Cookie: lm_session=" + tok + "; Path=/; HttpOnly; SameSite=Lax\r\n";
+        } else {
+          std::lock_guard<std::mutex> lock(g_authMutex);
+          g_validSessions.clear();
+        }
+        NotifyDashboardsText(BuildStatusJson());
+        SendHttpResponse(clientSock, 200, "application/json; charset=utf-8", "{\"ok\":true}", extraHdr);
+      }
+    }
+  } else if (path == "/api/packages") {
+    if (!IsRequestAuthenticated(headers)) {
+      SendHttpResponse(clientSock, 401, "application/json", "{\"error\":\"unauthorized\"}");
+    } else {
+      SendHttpResponse(clientSock, 200, "application/json; charset=utf-8", BuildPackagesListJson());
+    }
   } else if (path == "/api/status") {
-    SendHttpResponse(clientSock, 200, "application/json; charset=utf-8", BuildStatusJson());
+    if (!IsRequestAuthenticated(headers)) {
+      SendHttpResponse(clientSock, 401, "application/json", "{\"error\":\"unauthorized\"}");
+    } else {
+      SendHttpResponse(clientSock, 200, "application/json; charset=utf-8", BuildStatusJson());
+    }
   } else if (path == "/api/config") {
-    if (method == "POST") {
+    if (!IsRequestAuthenticated(headers)) {
+      SendHttpResponse(clientSock, 401, "application/json", "{\"error\":\"unauthorized\"}");
+    } else if (method == "POST") {
+      bool wifiChanged = false;
       {
         std::lock_guard<std::mutex> lock(g_cfgMutex);
         std::string name = lm::JsonGetString(body, "lab_name");
@@ -899,15 +1308,31 @@ void HandleClientConnection(SOCKET clientSock, std::string clientIp) {
         }
         std::string wl = lm::JsonGetString(body, "whitelist");
         if (!wl.empty()) g_whitelistCsv = wl;
+        if (body.find("\"wifi_lock_enabled\"") != std::string::npos) {
+          g_wifiLockEnabled = lm::JsonGetBool(body, "wifi_lock_enabled", true);
+          wifiChanged = true;
+        }
+        if (body.find("\"wifi_ssid\"") != std::string::npos) {
+          g_wifiSsid = lm::Trim(lm::JsonGetString(body, "wifi_ssid"));
+          wifiChanged = true;
+        }
       }
       SaveServerConfig();
       BroadcastToAllStationsText(BuildNetLockCommandJson());
+      if (wifiChanged) {
+        BroadcastToAllStationsText(BuildWifiConfigCommandJson());
+      }
       NotifyDashboardsText(BuildStatusJson());
       SendHttpResponse(clientSock, 200, "application/json; charset=utf-8", "{\"ok\":true}");
     } else {
       SendHttpResponse(clientSock, 200, "application/json; charset=utf-8", BuildConfigJson());
     }
   } else if (path == "/api/command" && method == "POST") {
+    if (!IsRequestAuthenticated(headers)) {
+      SendHttpResponse(clientSock, 401, "application/json", "{\"error\":\"unauthorized\"}");
+      closesocket(clientSock);
+      return;
+    }
     std::string action = lm::JsonGetString(body, "action");
     int target = lm::JsonGetInt(body, "target", 0);
 
@@ -966,6 +1391,43 @@ void HandleClientConnection(SOCKET clientSock, std::string clientIp) {
       std::string cmd = std::string("{\"type\":\"") + action + "\"}";
       if (target == 0) BroadcastToAllStationsText(cmd);
       else SendToStationText(target, cmd);
+    } else if (action == "apps_scan") {
+      if (target == 0) BroadcastToAllStationsText("{\"type\":\"apps_scan\"}");
+      else SendToStationText(target, "{\"type\":\"apps_scan\"}");
+    } else if (action == "install_app") {
+      std::string appId = lm::Trim(lm::JsonGetString(body, "app_id"));
+      std::string pkgFile = lm::Trim(lm::JsonGetString(body, "pkg_file"));
+      std::string dbPw = lm::JsonGetString(body, "db_password");
+      if (!appId.empty() && lm::FindAppSpec(appId)) {
+        if (pkgFile.empty()) {
+          pkgFile = lm::FindMatchingPackageFile(g_dataDir + L"\\packages", appId);
+        }
+        std::string cmd = "{\"type\":\"install_app\",\"app_id\":\"" + lm::JsonEscape(appId) +
+                          "\",\"pkg_file\":\"" + lm::JsonEscape(pkgFile) +
+                          "\",\"db_password\":\"" + lm::JsonEscape(dbPw) + "\"}";
+        if (target == 0) {
+          for (int i = 1; i <= kMaxStations; ++i) {
+            std::lock_guard<std::mutex> lock(g_stations[i].sendMutex);
+            if (g_stations[i].online) {
+              g_stations[i].installState[appId] = "queued";
+              g_stations[i].installMsg[appId] = "Dang gui lenh cai dat...";
+            }
+          }
+          BroadcastToAllStationsText(cmd);
+        } else if (target >= 1 && target <= kMaxStations) {
+          {
+            std::lock_guard<std::mutex> lock(g_stations[target].sendMutex);
+            g_stations[target].installState[appId] = "queued";
+            g_stations[target].installMsg[appId] = "Dang gui lenh cai dat...";
+          }
+          SendToStationText(target, cmd);
+        }
+      }
+    } else if (action == "delete_package") {
+      std::string fname = lm::Trim(lm::JsonGetString(body, "name"));
+      if (lm::IsSafePackageFilename(fname)) {
+        DeleteFileW((g_dataDir + L"\\packages\\" + lm::Utf8ToWide(fname)).c_str());
+      }
     } else if (action == "ota_sync") {
       std::string sha, ver;
       bool downloaded = DownloadLatestAgentFromGithub(sha, ver);
@@ -987,6 +1449,11 @@ void HandleClientConnection(SOCKET clientSock, std::string clientIp) {
     NotifyDashboardsText(BuildStatusJson());
     SendHttpResponse(clientSock, 200, "application/json", "{\"ok\":true}");
   } else if (path == "/api/sodo") {
+    if (!IsRequestAuthenticated(headers)) {
+      SendHttpResponse(clientSock, 401, "application/json", "{\"error\":\"unauthorized\"}");
+      closesocket(clientSock);
+      return;
+    }
     std::wstring primaryPath = g_dataDir + L"\\students_map.json";
     std::wstring legacyPath = exeDir + L"\\students_map.json";
     if (method == "POST") {
@@ -1021,6 +1488,8 @@ int main() {
   }
 
   g_dataDir = lm::GetServerDataDir();
+  CreateDirectoryW((g_dataDir + L"\\packages").c_str(), nullptr);
+  CreateDirectoryW((g_dataDir + L"\\updates").c_str(), nullptr);
   LoadServerConfig();
 
   // Nếu có sẵn gói OTA cục bộ thì nạp SHA-256 trước

@@ -13,6 +13,7 @@
 #include <sddl.h>
 #include <tlhelp32.h>
 #include <userenv.h>
+#include <winhttp.h>
 #include <wlanapi.h>
 #include <wtsapi32.h>
 
@@ -22,12 +23,14 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
+#include <deque>
 #include <mutex>
 #include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "common/app_catalog.h"
 #include "common/protocol.h"
 #include "common/win_security.h"
 
@@ -49,6 +52,259 @@ std::mutex g_fwWakeMutex;
 std::condition_variable g_fwWakeCv;
 bool g_fwSyncRequested = false;
 bool g_fwForceFull = false;
+
+std::string g_appliedWifiSsid;
+bool g_wifiFilterApplied = false;
+
+struct InstallJob {
+  std::string app_id;
+  std::string server_ip;
+  uint16_t server_port = 8000;
+  std::string pkg_file;
+  std::string db_password;
+};
+
+struct InstallEvent {
+  std::string app_id;
+  std::string state;    // queued | downloading | installing | done | error
+  std::string message;
+};
+
+std::mutex g_installMutex;
+std::condition_variable g_installCv;
+std::deque<InstallJob> g_installQueue;
+std::vector<InstallEvent> g_installEvents;
+std::atomic<bool> g_installBusy{false};
+
+void PushInstallEvent(const std::string& appId, const std::string& state, const std::string& msg) {
+  {
+    std::lock_guard<std::mutex> lock(g_installMutex);
+    if (g_installEvents.size() > 64) g_installEvents.erase(g_installEvents.begin());
+    g_installEvents.push_back({appId, state, msg});
+  }
+  lm::AppendDiagnosticLog(L"service.log",
+                          "AppInstall [" + appId + "] " + state + ": " + msg);
+}
+
+std::wstring ResolveWingetExePath() {
+  // Tìm winget.exe trong WindowsApps (cần thiết khi chạy dưới tài khoản SYSTEM)
+  WIN32_FIND_DATAW fd{};
+  HANDLE hFind = FindFirstFileW(
+      L"C:\\Program Files\\WindowsApps\\Microsoft.DesktopAppInstaller_*_x64__8wekyb3d8bbwe", &fd);
+  if (hFind != INVALID_HANDLE_VALUE) {
+    do {
+      if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+        std::wstring candidate = std::wstring(L"C:\\Program Files\\WindowsApps\\") +
+                                 fd.cFileName + L"\\winget.exe";
+        if (GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES) {
+          FindClose(hFind);
+          return candidate;
+        }
+      }
+    } while (FindNextFileW(hFind, &fd));
+    FindClose(hFind);
+  }
+  return L"";
+}
+
+bool DownloadPackageFromServer(const std::string& serverIp, uint16_t serverPort,
+                               const std::string& pkgFile, const std::wstring& destPath) {
+  HINTERNET hSession = WinHttpOpen(L"LabManager-Service-Pkg/1.3",
+                                   WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0);
+  if (!hSession) return false;
+  WinHttpSetTimeouts(hSession, 5000, 5000, 15000, 120000);
+
+  std::wstring wHost = lm::Utf8ToWide(serverIp);
+  std::wstring wPath = L"/packages/" + lm::Utf8ToWide(pkgFile);
+
+  HINTERNET hConnect = WinHttpConnect(hSession, wHost.c_str(), serverPort, 0);
+  bool ok = false;
+  if (hConnect) {
+    HINTERNET hReq = WinHttpOpenRequest(hConnect, L"GET", wPath.c_str(), nullptr,
+                                        WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0);
+    if (hReq && WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                                   WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+        WinHttpReceiveResponse(hReq, nullptr)) {
+      DWORD statusCode = 0, len = sizeof(statusCode);
+      WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                          nullptr, &statusCode, &len, nullptr);
+      if (statusCode == 200) {
+        HANDLE hFile = CreateFileW(destPath.c_str(), GENERIC_WRITE, 0, nullptr,
+                                   CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hFile != INVALID_HANDLE_VALUE) {
+          DWORD avail = 0;
+          DWORD total = 0;
+          bool readOk = true;
+          while (WinHttpQueryDataAvailable(hReq, &avail) && avail > 0) {
+            std::vector<uint8_t> buf(avail);
+            DWORD got = 0;
+            if (WinHttpReadData(hReq, buf.data(), avail, &got) && got > 0) {
+              DWORD written = 0;
+              if (!WriteFile(hFile, buf.data(), got, &written, nullptr) || written != got) {
+                readOk = false;
+                break;
+              }
+              total += written;
+            } else {
+              readOk = false;
+              break;
+            }
+          }
+          CloseHandle(hFile);
+          ok = readOk && total > 0;
+          if (!ok) DeleteFileW(destPath.c_str());
+        }
+      }
+    }
+    if (hReq) WinHttpCloseHandle(hReq);
+    WinHttpCloseHandle(hConnect);
+  }
+  WinHttpCloseHandle(hSession);
+  return ok;
+}
+
+bool RunInstallerWithExitCode(const std::wstring& cmdLine, uint32_t timeoutMs, DWORD& outExitCode) {
+  outExitCode = 1;
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  si.dwFlags = STARTF_USESHOWWINDOW;
+  si.wShowWindow = SW_HIDE;
+
+  PROCESS_INFORMATION pi{};
+  std::wstring mutableCmd = cmdLine;
+  if (!CreateProcessW(nullptr, mutableCmd.data(), nullptr, nullptr, FALSE,
+                      CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+    outExitCode = GetLastError();
+    return false;
+  }
+
+  DWORD waitRc = WaitForSingleObject(pi.hProcess, timeoutMs);
+  if (waitRc == WAIT_TIMEOUT) {
+    TerminateProcess(pi.hProcess, 1460);
+    outExitCode = 1460;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return false;
+  }
+  GetExitCodeProcess(pi.hProcess, &outExitCode);
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  return (outExitCode == 0 || outExitCode == 3010 || outExitCode == 1641);
+}
+
+std::wstring BuildSilentInstallCmd(const std::string& appId, const std::wstring& pkgPath,
+                                   const std::string& dbPassword) {
+  bool isMsi = (pkgPath.size() >= 4 &&
+                _wcsicmp(pkgPath.c_str() + pkgPath.size() - 4, L".msi") == 0);
+  if (isMsi) {
+    if (appId == "mariadb") {
+      std::string safePw;
+      for (char c : dbPassword) {
+        if (c != '\"' && c != '\r' && c != '\n') safePw.push_back(c);
+      }
+      if (safePw.empty()) safePw = "Lab@2026";
+      return L"msiexec.exe /i \"" + pkgPath +
+             L"\" /qn /norestart SERVICENAME=MariaDB PASSWORD=\"" +
+             lm::Utf8ToWide(safePw) + L"\"";
+    }
+    return L"msiexec.exe /i \"" + pkgPath + L"\" /qn /norestart ALLUSERS=1";
+  }
+
+  // Các trình cài .exe
+  if (appId == "python") {
+    return L"\"" + pkgPath + L"\" /quiet InstallAllUsers=1 PrependPath=1 Include_test=0";
+  }
+  if (appId == "heidisql" || appId == "gimp" || appId == "thonny") {
+    return L"\"" + pkgPath + L"\" /VERYSILENT /NORESTART /ALLUSERS /SUPPRESSMSGBOXES";
+  }
+  if (appId == "inkscape") {
+    return L"\"" + pkgPath + L"\" /S";
+  }
+  return L"\"" + pkgPath + L"\" /S";
+}
+
+void InstallWorkerThread() {
+  while (!g_stopService.load()) {
+    InstallJob job;
+    {
+      std::unique_lock<std::mutex> lock(g_installMutex);
+      g_installCv.wait(lock, []() { return !g_installQueue.empty() || g_stopService.load(); });
+      if (g_stopService.load()) break;
+      job = std::move(g_installQueue.front());
+      g_installQueue.pop_front();
+      g_installBusy.store(true);
+    }
+
+    const lm::AppSpec* spec = lm::FindAppSpec(job.app_id);
+    if (!spec) {
+      PushInstallEvent(job.app_id, "error", "Phan mem khong duoc ho tro: " + job.app_id);
+      g_installBusy.store(!g_installQueue.empty());
+      continue;
+    }
+
+    bool ok = false;
+    DWORD exitCode = 0;
+
+    if (!job.pkg_file.empty() && lm::IsSafePackageFilename(job.pkg_file)) {
+      std::wstring tmpDir = lm::GetServerDataDir() + L"\\tmp_pkg";
+      CreateDirectoryW(tmpDir.c_str(), nullptr);
+      std::wstring destPath = tmpDir + L"\\" + lm::Utf8ToWide(job.pkg_file);
+
+      PushInstallEvent(job.app_id, "downloading", "Dang tai " + job.pkg_file + " tu Server LAN...");
+      if (!DownloadPackageFromServer(job.server_ip, job.server_port, job.pkg_file, destPath)) {
+        PushInstallEvent(job.app_id, "error", "Khong tai duoc file " + job.pkg_file + " tu Server");
+      } else {
+        PushInstallEvent(job.app_id, "installing", "Dang cai dat im lang " + spec->display_name + "...");
+        std::wstring cmd = BuildSilentInstallCmd(job.app_id, destPath, job.db_password);
+        ok = RunInstallerWithExitCode(cmd, 600000, exitCode);
+        DeleteFileW(destPath.c_str());
+        if (ok) {
+          std::string msg = "Da cai dat thanh cong " + spec->display_name;
+          if (exitCode == 3010 || exitCode == 1641) msg += " (can khoi dong lai)";
+          PushInstallEvent(job.app_id, "done", msg);
+        } else {
+          PushInstallEvent(job.app_id, "error",
+                           "Cai dat that bai (exit code " + std::to_string(exitCode) + ")");
+        }
+      }
+    } else {
+      bool netLocked = true;
+      {
+        std::lock_guard<std::mutex> lock(g_cfgMutex);
+        netLocked = g_sysCfg.net_locked;
+      }
+      if (netLocked) {
+        PushInstallEvent(job.app_id, "error",
+                         "Chua co bo cai offline trong packages\\ va may dang khoa Net");
+      } else {
+        std::wstring wingetExe = ResolveWingetExePath();
+        if (wingetExe.empty()) {
+          PushInstallEvent(job.app_id, "error",
+                           "Chua co bo cai offline va khong tim thay winget duoi quyen SYSTEM");
+        } else {
+          PushInstallEvent(job.app_id, "installing",
+                           "Dang cai " + spec->display_name + " qua winget (--scope machine)...");
+          std::wstring cmd = L"\"" + wingetExe + L"\" install --id " +
+                             lm::Utf8ToWide(spec->winget_id) +
+                             L" --scope machine --silent --accept-package-agreements"
+                             L" --accept-source-agreements --disable-interactivity";
+          ok = RunInstallerWithExitCode(cmd, 600000, exitCode);
+          if (ok) {
+            PushInstallEvent(job.app_id, "done", "Da cai thanh cong " + spec->display_name + " (winget)");
+          } else {
+            PushInstallEvent(job.app_id, "error",
+                             "winget that bai (exit code " + std::to_string(exitCode) + ")");
+          }
+        }
+      }
+    }
+
+    {
+      std::lock_guard<std::mutex> lock(g_installMutex);
+      g_installBusy.store(!g_installQueue.empty());
+    }
+  }
+}
 
 void RequestFirewallSync(bool forceFull = false) {
   {
@@ -394,14 +650,31 @@ void FirewallWorkerThread() {
   }
 }
 
-// Khóa cứng bộ lọc Wi-Fi chỉ cho phép duy nhất SSID NSHM-STAFF
+// Khóa cứng bộ lọc Wi-Fi chỉ cho phép duy nhất SSID cấu hình
 void ApplyWifiWhitelistFilter(const std::string& ssid) {
-  std::wstring wSsid = lm::Utf8ToWide(ssid.empty() ? lm::kDefaultWifiSsid : ssid);
+  std::wstring wSsid = lm::Utf8ToWide(ssid);
+  if (wSsid.empty()) return;
+  if (!g_appliedWifiSsid.empty() && _stricmp(g_appliedWifiSsid.c_str(), ssid.c_str()) != 0) {
+    lm::RunHiddenProcess(L"netsh wlan delete filter permission=allow ssid=\"" +
+                         lm::Utf8ToWide(g_appliedWifiSsid) + L"\" networktype=infrastructure");
+  }
   lm::RunHiddenProcess(L"netsh wlan add filter permission=allow ssid=\"" + wSsid +
                        L"\" networktype=infrastructure");
   lm::RunHiddenProcess(L"netsh wlan add filter permission=denyall networktype=infrastructure");
   lm::RunHiddenProcess(L"netsh wlan set profileparameter name=\"" + wSsid +
                        L"\" connectionmode=auto");
+  g_appliedWifiSsid = ssid;
+  g_wifiFilterApplied = true;
+}
+
+void RemoveWifiWhitelistFilter() {
+  lm::RunHiddenProcess(L"netsh wlan delete filter permission=denyall networktype=infrastructure");
+  if (!g_appliedWifiSsid.empty()) {
+    lm::RunHiddenProcess(L"netsh wlan delete filter permission=allow ssid=\"" +
+                         lm::Utf8ToWide(g_appliedWifiSsid) + L"\" networktype=infrastructure");
+  }
+  g_appliedWifiSsid.clear();
+  g_wifiFilterApplied = false;
 }
 
 // Bật lại adapter Wi-Fi nếu bị tắt ở cấp NDIS (Network Connections)
@@ -436,10 +709,11 @@ bool ReEnableDisabledWifiAdapters() {
   return reEnabledAny;
 }
 
-// Vòng giám sát Wi-Fi mỗi 2 giây (quyền SYSTEM): tự bật lại Wi-Fi & ép kết nối về NSHM-STAFF
+// Vòng giám sát Wi-Fi mỗi 2 giây (quyền SYSTEM): tự bật lại Wi-Fi & ép kết nối về SSID đã cấu hình
 void EnforceWifiLockTick(const std::string& targetSsid, bool forceFilterRefresh) {
   static auto lastConnectAttempt = std::chrono::steady_clock::now() - std::chrono::seconds(30);
-  static bool filterAppliedOnce = false;
+
+  if (targetSsid.empty()) return;
 
   HANDLE hClient = nullptr;
   DWORD negotiatedVer = 0;
@@ -458,7 +732,6 @@ void EnforceWifiLockTick(const std::string& targetSsid, bool forceFilterRefresh)
   if (pIfList->dwNumberOfItems == 0) {
     WlanFreeMemory(pIfList);
     WlanCloseHandle(hClient, nullptr);
-    // Không thấy interface WLAN đang hoạt động -> kiểm tra xem adapter Wi-Fi có bị tắt không
     if (ReEnableDisabledWifiAdapters()) {
       ApplyWifiWhitelistFilter(targetSsid);
       lm::RunHiddenProcess(L"netsh wlan connect name=\"" + lm::Utf8ToWide(targetSsid) + L"\"");
@@ -466,9 +739,9 @@ void EnforceWifiLockTick(const std::string& targetSsid, bool forceFilterRefresh)
     return;
   }
 
-  if (!filterAppliedOnce || forceFilterRefresh) {
+  if (!g_wifiFilterApplied || forceFilterRefresh ||
+      _stricmp(g_appliedWifiSsid.c_str(), targetSsid.c_str()) != 0) {
     ApplyWifiWhitelistFilter(targetSsid);
-    filterAppliedOnce = true;
   }
 
   for (DWORD i = 0; i < pIfList->dwNumberOfItems; ++i) {
@@ -840,6 +1113,61 @@ void PipeControlThread() {
           std::string ver = lm::JsonGetString(req, "version");
           bool ok = PerformAgentHotSwap(staged, sha, ver);
           reply = ok ? "{\"ok\":true}" : "{\"ok\":false}";
+        } else if (cmd == "wifi_policy") {
+          bool enabled = lm::JsonGetBool(req, "enabled", true);
+          std::string ssid = lm::Trim(lm::JsonGetString(req, "ssid"));
+          {
+            std::lock_guard<std::mutex> lock(g_cfgMutex);
+            g_sysCfg.wifi_lock_enabled = enabled;
+            g_sysCfg.wifi_ssid = ssid;
+            lm::SaveSystemConfig(g_sysCfg);
+          }
+          if (enabled && !ssid.empty()) {
+            ApplyWifiWhitelistFilter(ssid);
+          } else {
+            RemoveWifiWhitelistFilter();
+          }
+          reply = "{\"ok\":true}";
+        } else if (cmd == "install_app") {
+          InstallJob job;
+          job.app_id = lm::Trim(lm::JsonGetString(req, "app_id"));
+          job.server_ip = lm::Trim(lm::JsonGetString(req, "server_ip"));
+          int port = lm::JsonGetInt(req, "server_port", 8000);
+          job.server_port = (port > 0 && port <= 65535) ? static_cast<uint16_t>(port) : 8000;
+          job.pkg_file = lm::Trim(lm::JsonGetString(req, "pkg_file"));
+          job.db_password = lm::JsonGetString(req, "db_password");
+          if (job.server_ip.empty()) {
+            std::lock_guard<std::mutex> lock(g_cfgMutex);
+            job.server_ip = g_sysCfg.last_server_ip.empty() ? g_sysCfg.server_ip : g_sysCfg.last_server_ip;
+          }
+          if (!job.app_id.empty()) {
+            {
+              std::lock_guard<std::mutex> lock(g_installMutex);
+              g_installQueue.push_back(job);
+              g_installBusy.store(true);
+            }
+            PushInstallEvent(job.app_id, "queued", "Da xep hang cai dat...");
+            g_installCv.notify_one();
+            reply = "{\"ok\":true}";
+          }
+        } else if (cmd == "get_install_status") {
+          std::vector<InstallEvent> drained;
+          bool busy = false;
+          {
+            std::lock_guard<std::mutex> lock(g_installMutex);
+            drained.swap(g_installEvents);
+            busy = g_installBusy.load() || !g_installQueue.empty();
+          }
+          std::ostringstream oss;
+          oss << "{\"ok\":true,\"busy\":" << (busy ? "true" : "false") << ",\"events\":[";
+          for (size_t i = 0; i < drained.size(); ++i) {
+            if (i > 0) oss << ",";
+            oss << "{\"app_id\":\"" << lm::JsonEscape(drained[i].app_id)
+                << "\",\"state\":\"" << lm::JsonEscape(drained[i].state)
+                << "\",\"message\":\"" << lm::JsonEscape(drained[i].message) << "\"}";
+          }
+          oss << "]}";
+          reply = oss.str();
         } else if (cmd == "power") {
           std::string action = lm::JsonGetString(req, "action");
           bool ok = ExecuteSystemPowerAction(action == "restart");
@@ -865,11 +1193,9 @@ void WatchdogLoop() {
     Sleep(50);
   }
 
-  std::string wifiSsid;
   {
     std::lock_guard<std::mutex> lock(g_cfgMutex);
     g_sysCfg = lm::LoadSystemConfig();
-    wifiSsid = g_sysCfg.wifi_ssid;
     lm::ApplySystemNetPolicy(g_sysCfg.net_locked, BuildCurrentPacUrlLocked());
   }
   RequestFirewallSync(true);
@@ -878,21 +1204,33 @@ void WatchdogLoop() {
   int wifiFilterTick = 0;
 
   while (!g_stopService.load()) {
+    bool wifiLockOn = false;
+    std::string wifiSsid;
+    {
+      std::lock_guard<std::mutex> lock(g_cfgMutex);
+      wifiLockOn = g_sysCfg.wifi_lock_enabled;
+      wifiSsid = g_sysCfg.wifi_ssid;
+    }
+
     // 1. Watchdog hồi sinh lab_agent.exe & áp dụng chính sách ẩn icon mạng cho HocSinh
     if (!g_updatingAgent.load()) {
       DWORD activeSession = WTSGetActiveConsoleSessionId();
       if (activeSession != 0xFFFFFFFF && activeSession != 0) {
-        ApplyHocSinhExplorerPolicies(activeSession);
+        if (wifiLockOn) ApplyHocSinhExplorerPolicies(activeSession);
         if (!IsAgentRunningInSession(activeSession)) {
           LaunchAgentInUserSession(activeSession);
         }
       }
     }
 
-    // 2. Giám sát & khóa cứng Wi-Fi NSHM-STAFF mỗi 2 giây
+    // 2. Giám sát & khóa cứng Wi-Fi nếu được bật (đọc động từ config)
     bool refreshFilter = (++wifiFilterTick >= 15);  // làm mới filter mỗi ~30 giây
     if (refreshFilter) wifiFilterTick = 0;
-    EnforceWifiLockTick(wifiSsid, refreshFilter);
+    if (wifiLockOn && !wifiSsid.empty()) {
+      EnforceWifiLockTick(wifiSsid, refreshFilter);
+    } else if (g_wifiFilterApplied) {
+      RemoveWifiWhitelistFilter();
+    }
 
     // 3. Mỗi 4 giây kiểm tra & tự phục hồi Registry Proxy PAC + Chrome/Edge Policy (DoH off, QUIC off)
     if (++healTick >= 2) {
@@ -945,12 +1283,14 @@ void WINAPI ServiceMain(DWORD, LPWSTR*) {
 
   std::thread pacThread(PacServerThread);
   std::thread fwThread(FirewallWorkerThread);
+  std::thread installThread(InstallWorkerThread);
   std::thread pipeThread(PipeControlThread);
   ReportServiceStatus(SERVICE_RUNNING, NO_ERROR, 0);
 
   WatchdogLoop();
 
   g_fwWakeCv.notify_all();
+  g_installCv.notify_all();
   if (g_pacListenSock != INVALID_SOCKET) {
     closesocket(g_pacListenSock);
     g_pacListenSock = INVALID_SOCKET;
@@ -959,6 +1299,7 @@ void WINAPI ServiceMain(DWORD, LPWSTR*) {
                              nullptr, OPEN_EXISTING, 0, nullptr);
   if (hWake != INVALID_HANDLE_VALUE) CloseHandle(hWake);
   if (pipeThread.joinable()) pipeThread.join();
+  if (installThread.joinable()) installThread.join();
   if (fwThread.joinable()) fwThread.join();
   if (pacThread.joinable()) pacThread.join();
 
@@ -971,10 +1312,13 @@ int wmain(int argc, wchar_t* argv[]) {
   if (argc > 1 && _wcsicmp(argv[1], L"--console") == 0) {
     std::thread pacThread(PacServerThread);
     std::thread fwThread(FirewallWorkerThread);
+    std::thread installThread(InstallWorkerThread);
     std::thread pipeThread(PipeControlThread);
     WatchdogLoop();
     g_fwWakeCv.notify_all();
+    g_installCv.notify_all();
     if (pipeThread.joinable()) pipeThread.join();
+    if (installThread.joinable()) installThread.join();
     if (fwThread.joinable()) fwThread.join();
     if (pacThread.joinable()) pacThread.join();
     return 0;

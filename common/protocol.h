@@ -7,7 +7,7 @@
 
 namespace lm {
 
-constexpr char kAppVersion[] = "1.2.0";
+constexpr char kAppVersion[] = "1.3.0";
 constexpr uint16_t kDefaultServerPort = 8000;
 constexpr uint16_t kDiscoveryPort = 8888;
 constexpr uint16_t kDefaultPacPort = 18080;
@@ -33,6 +33,7 @@ struct SystemConfig {
   std::string version = kAppVersion;
   bool net_locked = true;
   std::string whitelist_csv = kDefaultWhitelistCsv;
+  bool wifi_lock_enabled = true;
   std::string wifi_ssid = kDefaultWifiSsid;
 };
 

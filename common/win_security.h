@@ -3,9 +3,19 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 #include "common/protocol.h"
 
 namespace lm {
+
+struct LanSubnet {
+  std::string network;
+  std::string mask;
+  std::string cidr;
+};
+
+// Tự động phát hiện các dải mạng LAN IPv4 nội bộ đang hoạt động (thay cho hardcode subnet)
+std::vector<LanSubnet> GetLocalLanSubnets();
 
 // Đọc & ghi cấu hình hệ thống tại HKLM\SOFTWARE\LabManager
 SystemConfig LoadSystemConfig();
@@ -38,8 +48,12 @@ bool ApplyWindowsFirewallNetLock(bool restrictNet, const std::string& serverIp,
 bool RunHiddenProcess(const std::wstring& cmdLine, uint32_t timeoutMs = 10000,
                       std::string* outStdout = nullptr);
 
-// Tính mã băm SHA-256 của file (dùng xác thực gói cập nhật OTA)
+// Tính mã băm SHA-256 của file hoặc chuỗi (dùng xác thực gói OTA & mật khẩu Dashboard)
 std::string ComputeFileSha256(const std::wstring& filePath);
+std::string ComputeStringSha256(const std::string& input);
+
+// Sinh chuỗi hex ngẫu nhiên an toàn bằng CryptGenRandom (dùng cho session cookie & salt)
+std::string GenerateRandomHexToken(size_t numBytes = 24);
 
 // Lấy đường dẫn thư mục chứa file .exe hiện tại và thư mục dữ liệu chung (%ProgramData%\LabManager-CGen)
 std::wstring GetCurrentExecutableDir();

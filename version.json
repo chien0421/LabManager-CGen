@@ -1,5 +1,5 @@
 {
   "app": "LabManager",
-  "version": "1.2.0",
-  "release_notes": "Sua giao dien So do lop, khoa Net bang Windows Firewall Outbound + tat DoH, bo sung Whitelist Canvas SSO/OAuth, AppLocker/SRP chong game lau, don user la, sua loi Cold Boot + Heartbeat PING/PONG, khoa cung Wi-Fi NSHM-STAFF + tu khoa man hinh khi mat ket noi, kiem tra Python per-user"
+  "version": "1.3.0",
+  "release_notes": "Them xac thuc mat khau Web Dashboard, tu dong nhan dien subnet LAN thay cho hardcode, cau hinh dong khoa Wi-Fi SSID tu giao dien web, tich hop kho bo cai offline LAN (packages/) + kiem ke va cai dat tu dong im lang (All Users) cho Python, MariaDB, HeidiSQL, Inkscape, GIMP, Thonny"
 }

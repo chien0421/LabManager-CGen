@@ -24,6 +24,7 @@
 #include "agent/lock_overlay.h"
 #include "agent/popup_toast.h"
 #include "agent/screen_stream.h"
+#include "common/app_catalog.h"
 #include "common/net_discovery.h"
 #include "common/protocol.h"
 #include "common/win_security.h"
@@ -35,8 +36,6 @@ constexpr int64_t kHeartbeatIntervalMs = 5000;
 constexpr int64_t kHeartbeatTimeoutMs = 15000;
 constexpr int64_t kDisconnectLockDelayMs = 15000;
 constexpr int64_t kStartupGraceMs = 10000;
-constexpr wchar_t kDisconnectLockMsg[] =
-    L"Mất kết nối với hệ thống quản lý phòng máy! Vui lòng giữ nguyên Wi-Fi NSHM-STAFF và báo giáo viên.";
 
 enum class UiCommandType {
   kLock,
@@ -83,6 +82,14 @@ lm::BroadcastViewer g_viewer;
 std::mutex g_wsSendMutex;
 HINTERNET g_hWebSocket = nullptr;
 
+std::wstring BuildDisconnectLockMsg() {
+  if (g_cfg.wifi_lock_enabled && !g_cfg.wifi_ssid.empty()) {
+    return L"Mất kết nối với hệ thống quản lý phòng máy! Vui lòng giữ nguyên Wi-Fi " +
+           lm::Utf8ToWide(g_cfg.wifi_ssid) + L" và báo giáo viên.";
+  }
+  return L"Mất kết nối với hệ thống quản lý phòng máy! Vui lòng kiểm tra cáp mạng LAN/Wi-Fi và báo giáo viên.";
+}
+
 int64_t NowSteadyMs() {
   return std::chrono::duration_cast<std::chrono::milliseconds>(
              std::chrono::steady_clock::now().time_since_epoch())
@@ -128,7 +135,8 @@ void PostUiCommand(UiCommand* cmd) {
   }
 }
 
-bool SendServicePipeRequest(const std::string& jsonReq) {
+bool SendServicePipeRequestWithReply(const std::string& jsonReq, std::string& outReply) {
+  outReply.clear();
   HANDLE hPipe = CreateFileW(lm::kServicePipeName, GENERIC_READ | GENERIC_WRITE, 0,
                              nullptr, OPEN_EXISTING, 0, nullptr);
   if (hPipe == INVALID_HANDLE_VALUE) return false;
@@ -139,12 +147,18 @@ bool SendServicePipeRequest(const std::string& jsonReq) {
   DWORD written = 0;
   WriteFile(hPipe, jsonReq.c_str(), static_cast<DWORD>(jsonReq.size()), &written, nullptr);
 
-  char resp[512] = {};
+  char resp[8192] = {};
   DWORD bytesRead = 0;
   ReadFile(hPipe, resp, sizeof(resp) - 1, &bytesRead, nullptr);
   CloseHandle(hPipe);
 
-  return std::string(resp, bytesRead).find("\"ok\":true") != std::string::npos;
+  outReply.assign(resp, bytesRead);
+  return outReply.find("\"ok\":true") != std::string::npos;
+}
+
+bool SendServicePipeRequest(const std::string& jsonReq) {
+  std::string reply;
+  return SendServicePipeRequestWithReply(jsonReq, reply);
 }
 
 void PersistLastServerIp(const std::string& ip, uint16_t port) {
@@ -173,6 +187,51 @@ void WsSendBinary(const std::vector<uint8_t>& bin) {
   if (bin.empty()) return;
   WsSendMessage(WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE,
                 bin.data(), static_cast<DWORD>(bin.size()));
+}
+
+void SendAppsInventoryToServer() {
+  if (!g_wsConnected.load()) return;
+  auto apps = lm::ScanInstalledApps();
+  std::string msg = "{\"type\":\"apps_inventory\",\"apps\":" +
+                    lm::BuildAppsInventoryJson(apps) + "}";
+  WsSendText(msg);
+}
+
+std::atomic<bool> g_installPollActive{false};
+
+void InstallStatusPollLoop() {
+  while (!g_stop.load()) {
+    std::string reply;
+    bool ok = SendServicePipeRequestWithReply("{\"cmd\":\"get_install_status\"}", reply);
+    if (ok && g_wsConnected.load()) {
+      bool hasDone = (reply.find("\"state\":\"done\"") != std::string::npos);
+      if (reply.find("\"events\":[]") == std::string::npos &&
+          reply.find("\"events\":[{") != std::string::npos) {
+        size_t arrPos = reply.find("\"events\":");
+        if (arrPos != std::string::npos) {
+          size_t startBracket = reply.find('[', arrPos);
+          size_t endBracket = reply.rfind(']');
+          if (startBracket != std::string::npos && endBracket != std::string::npos &&
+              endBracket > startBracket) {
+            std::string eventsArr = reply.substr(startBracket, endBracket - startBracket + 1);
+            WsSendText("{\"type\":\"app_install_events\",\"events\":" + eventsArr + "}");
+          }
+        }
+      }
+      if (hasDone) {
+        SendAppsInventoryToServer();
+      }
+      bool busy = lm::JsonGetBool(reply, "busy", false);
+      if (!busy) {
+        g_installPollActive.store(false);
+        break;
+      }
+    } else if (!ok) {
+      g_installPollActive.store(false);
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+  }
 }
 
 void DownloadAndApplyOta(const std::string& urlPath, const std::string& sha256,
@@ -279,6 +338,35 @@ void HandleServerTextCommand(const std::string& msg) {
     }
     req += "}";
     SendServicePipeRequest(req);
+  } else if (type == "wifi_config") {
+    bool enabled = lm::JsonGetBool(msg, "enabled", true);
+    std::string ssid = lm::Trim(lm::JsonGetString(msg, "ssid"));
+    g_cfg.wifi_lock_enabled = enabled;
+    g_cfg.wifi_ssid = ssid;
+    std::string req = std::string("{\"cmd\":\"wifi_policy\",\"enabled\":") +
+                      (enabled ? "true" : "false") +
+                      ",\"ssid\":\"" + lm::JsonEscape(ssid) + "\"}";
+    SendServicePipeRequest(req);
+  } else if (type == "apps_scan") {
+    std::thread(SendAppsInventoryToServer).detach();
+  } else if (type == "install_app") {
+    std::string appId = lm::Trim(lm::JsonGetString(msg, "app_id"));
+    std::string pkgFile = lm::Trim(lm::JsonGetString(msg, "pkg_file"));
+    std::string dbPw = lm::JsonGetString(msg, "db_password");
+    std::string req = "{\"cmd\":\"install_app\",\"app_id\":\"" + lm::JsonEscape(appId) +
+                      "\",\"server_ip\":\"" + lm::JsonEscape(g_resolvedServerIp) +
+                      "\",\"server_port\":" + std::to_string(g_resolvedServerPort) +
+                      ",\"pkg_file\":\"" + lm::JsonEscape(pkgFile) +
+                      "\",\"db_password\":\"" + lm::JsonEscape(dbPw) + "\"}";
+    if (SendServicePipeRequest(req)) {
+      if (!g_installPollActive.exchange(true)) {
+        std::thread(InstallStatusPollLoop).detach();
+      }
+    } else {
+      WsSendText("{\"type\":\"app_install_events\",\"events\":[{\"app_id\":\"" +
+                 lm::JsonEscape(appId) +
+                 "\",\"state\":\"error\",\"message\":\"Khong gui duoc lenh toi lab_service\"}]}");
+    }
   } else if (type == "zoom") {
     g_isZoomed.store(lm::JsonGetBool(msg, "active", false));
     g_lastFrameHash.store(0);
@@ -329,7 +417,7 @@ void DisconnectLockMonitorLoop() {
         if (!g_disconnectLocked.exchange(true)) {
           lm::AppendDiagnosticLog(L"agent.log",
                                   "Server disconnected > 15s -> enabling lock_overlay");
-          PostUiCommand(new UiCommand{UiCommandType::kLock, L"", kDisconnectLockMsg});
+          PostUiCommand(new UiCommand{UiCommandType::kLock, L"", BuildDisconnectLockMsg()});
         }
       }
     }
@@ -518,6 +606,7 @@ void NetworkLoop() {
                               std::to_string(g_cfg.station_id) +
                               ",\"version\":\"" + lm::JsonEscape(g_cfg.version) + "\"}";
           WsSendText(hello);
+          std::thread(SendAppsInventoryToServer).detach();
 
           // Luồng Heartbeat PING/PONG mỗi 5 giây; quá 15 giây không phản hồi -> ngắt socket & kết nối lại
           std::atomic<bool> connAlive{true};

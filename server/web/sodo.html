@@ -205,6 +205,15 @@
     </div>
   </footer>
 
+  <div id="loginOverlay" style="position:fixed;inset:0;background:rgba(2,6,23,0.92);display:none;align-items:center;justify-content:center;z-index:200;">
+    <div style="background:#0f172a;color:#f8fafc;border:1px solid #334155;border-radius:12px;padding:22px;width:min(360px,92vw);display:flex;flex-direction:column;gap:12px;">
+      <strong style="font-size:17px;text-align:center;">🔐 Đăng nhập LabManager-CGen</strong>
+      <input type="password" id="sodoLoginPass" placeholder="Nhập mật khẩu quản trị..." style="background:#020617;color:#f8fafc;border:1px solid #334155;border-radius:7px;padding:8px 10px;font-size:13px;" onkeydown="if(event.key==='Enter')submitSodoLogin()" />
+      <div id="sodoLoginErr" style="color:#f87171;font-size:12px;display:none;"></div>
+      <button class="hbtn" style="background:#0284c7;color:#fff;" onclick="submitSodoLogin()">Đăng nhập</button>
+    </div>
+  </div>
+
   <script>
     const DEFAULT_DESKS = [
       { id: 'd3', name: 'BÀN 03', slots: [31, 25, 32, 26, 33, 27] },
@@ -637,7 +646,40 @@
       btn.textContent = collapsed ? '▴ Mở rộng' : '▾ Thu gọn';
     }
 
-    loadData();
+    async function submitSodoLogin() {
+      const pw = document.getElementById('sodoLoginPass').value;
+      const err = document.getElementById('sodoLoginErr');
+      err.style.display = 'none';
+      const res = await fetch('/api/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: pw })
+      });
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({}));
+        err.textContent = j.error || 'Sai mật khẩu!';
+        err.style.display = 'block';
+        return;
+      }
+      document.getElementById('loginOverlay').style.display = 'none';
+      document.getElementById('sodoLoginPass').value = '';
+      loadData();
+    }
+
+    async function bootstrapSodo() {
+      try {
+        const res = await fetch('/api/auth');
+        const auth = await res.json();
+        if (auth.auth_required && !auth.authenticated) {
+          document.getElementById('loginOverlay').style.display = 'flex';
+          document.getElementById('sodoLoginPass').focus();
+          return;
+        }
+      } catch (e) {}
+      loadData();
+    }
+
+    bootstrapSodo();
   </script>
 </body>
 </html>

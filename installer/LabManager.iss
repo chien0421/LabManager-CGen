@@ -1,5 +1,5 @@
 #define MyAppName "LabManager-CGen"
-#define MyAppVersion "1.2.0"
+#define MyAppVersion "1.3.0"
 #define MyAppPublisher "LabManager-CGen"
 #define MyAppURL "https://github.com/chien0421/LabManager-CGen"
 
@@ -40,6 +40,7 @@ Name: "teacher_autostart"; Description: "Tu dong chay LabManager Server khi khoi
 [Dirs]
 Name: "{commonappdata}\LabManager-CGen"; Components: teacher
 Name: "{commonappdata}\LabManager-CGen\updates"; Components: teacher
+Name: "{commonappdata}\LabManager-CGen\packages"; Components: teacher
 
 [Files]
 Source: "..\build\Release\lab_service.exe"; DestDir: "{app}"; Components: student; Flags: ignoreversion
@@ -56,7 +57,8 @@ Root: HKLM; Subkey: "SOFTWARE\LabManager"; ValueType: string; ValueName: "AuthTo
 Root: HKLM; Subkey: "SOFTWARE\LabManager"; ValueType: dword; ValueName: "ServerPort"; ValueData: 8000; Components: student
 Root: HKLM; Subkey: "SOFTWARE\LabManager"; ValueType: string; ValueName: "Version"; ValueData: "{#MyAppVersion}"; Components: student
 Root: HKLM; Subkey: "SOFTWARE\LabManager"; ValueType: dword; ValueName: "NetLocked"; ValueData: 1; Components: student
-Root: HKLM; Subkey: "SOFTWARE\LabManager"; ValueType: string; ValueName: "WifiSsid"; ValueData: "NSHM-STAFF"; Components: student
+Root: HKLM; Subkey: "SOFTWARE\LabManager"; ValueType: dword; ValueName: "WifiLockEnabled"; ValueData: 1; Components: student
+Root: HKLM; Subkey: "SOFTWARE\LabManager"; ValueType: string; ValueName: "WifiSsid"; ValueData: "{code:GetWifiSsid}"; Components: student
 Root: HKLM; Subkey: "SYSTEM\CurrentControlSet\Control\Session Manager\Power"; ValueType: dword; ValueName: "HiberbootEnabled"; ValueData: 0; Components: student
 Root: HKLM; Subkey: "SOFTWARE\Policies\Google\Chrome"; ValueType: string; ValueName: "DnsOverHttpsMode"; ValueData: "off"; Components: student
 Root: HKLM; Subkey: "SOFTWARE\Policies\Microsoft\Edge"; ValueType: string; ValueName: "DnsOverHttpsMode"; ValueData: "off"; Components: student
@@ -136,9 +138,11 @@ begin
   StudentPage.Add('So thu tu may (1 - 64):', False);
   StudentPage.Add('IP hoac ten may Giao vien du phong:', False);
   StudentPage.Add('Ma phong / Token (de trong neu chi co 1 phong):', False);
+  StudentPage.Add('SSID Wi-Fi khoa cung (de trong neu dung cap LAN):', False);
   StudentPage.Values[0] := DetectDefaultStationId();
   StudentPage.Values[1] := 's420.local';
   StudentPage.Values[2] := '';
+  StudentPage.Values[3] := 'NSHM-STAFF';
 
   AdminPassPage := CreateInputQueryPage(StudentPage.ID,
     'Mat khau tai khoan Admin',
@@ -189,6 +193,11 @@ begin
   Result := Trim(StudentPage.Values[2]);
 end;
 
+function GetWifiSsid(Param: String): String;
+begin
+  Result := Trim(StudentPage.Values[3]);
+end;
+
 function GetAdminPass(Param: String): String;
 begin
   Result := Trim(AdminPassPage.Values[0]);
@@ -197,7 +206,7 @@ end;
 
 function GetSetupPsArgs(Param: String): String;
 begin
-  Result := '-AdminPassword "' + GetAdminPass('') + '"';
+  Result := '-AdminPassword "' + GetAdminPass('') + '" -WifiSsid "' + GetWifiSsid('') + '"';
   if WizardIsTaskSelected('reset_admin_profile') then
     Result := Result + ' -ResetAdminProfile';
 end;

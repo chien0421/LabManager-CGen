@@ -24,7 +24,7 @@ function Write-LabLog {
   }
 }
 
-Write-LabLog "=== Bat dau cau hinh may Hoc Sinh LabManager-CGen v1.2.0 ==="
+Write-LabLog "=== Bat dau cau hinh may Hoc Sinh LabManager-CGen v1.3.0 ==="
 
 # 0. Don sach cac tien trinh / dich vu LabManager ban cu (Python/NSSM/VBS) & go khoa Proxy cu
 @("LabManagerService", "LabManagerAgent", "LabManagerClient", "LabClient") | ForEach-Object {
@@ -247,11 +247,16 @@ foreach ($guid in $srpDenyPaths.Keys) {
   Set-ItemProperty -Path $pKey -Name "Description" -Value "LabManager Deny User/USB Executables" -Type String
 }
 
-# 6. Khoa cung Wi-Fi duy nhat SSID NSHM-STAFF & an bieu tuong mang tren taskbar doi voi HocSinh
-Write-LabLog "Thiet lap khoa cung Wi-Fi duy nhat SSID '$WifiSsid'..."
-netsh wlan add filter permission=allow ssid="$WifiSsid" networktype=infrastructure | Out-Null
-netsh wlan add filter permission=denyall networktype=infrastructure | Out-Null
-netsh wlan set profileparameter name="$WifiSsid" connectionmode=auto | Out-Null
+# 6. Khoa cung Wi-Fi duy nhat theo SSID cau hinh (neu co nhap) & an bieu tuong mang tren taskbar doi voi HocSinh
+if (-not [string]::IsNullOrWhiteSpace($WifiSsid)) {
+  Write-LabLog "Thiet lap khoa cung Wi-Fi duy nhat SSID '$WifiSsid'..."
+  netsh wlan add filter permission=allow ssid="$WifiSsid" networktype=infrastructure | Out-Null
+  netsh wlan add filter permission=denyall networktype=infrastructure | Out-Null
+  netsh wlan set profileparameter name="$WifiSsid" connectionmode=auto | Out-Null
+} else {
+  Write-LabLog "Bo qua khoa Wi-Fi vi SSID de trong (che do cap LAN / khong khoa Wi-Fi)."
+  netsh wlan delete filter permission=denyall networktype=infrastructure | Out-Null
+}
 
 # An bieu tuong dieu khien mang tren taskbar rieng cho tai khoan HocSinh (khong anh huong admin)
 if (-not [string]::IsNullOrWhiteSpace($hsSid)) {
@@ -327,4 +332,4 @@ if ($ResetAdminProfile -and $adminAccount) {
   New-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce" -Name "ResetAdminProfileOnce" -Value "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$resetScriptPath`"" -PropertyType String -Force | Out-Null
 }
 
-Write-LabLog "=== Hoan tat cau hinh may Hoc Sinh LabManager-CGen v1.2.0 ==="
+Write-LabLog "=== Hoan tat cau hinh may Hoc Sinh LabManager-CGen v1.3.0 ==="

@@ -158,6 +158,23 @@
       padding: 3px 8px; font-size: 11px; cursor: pointer;
     }
     .preset-chip:hover { background: #0369a1; color: #fff; }
+    .apps-card {
+      background: #0f172a; border: 1px solid #334155; border-radius: 12px; padding: 18px 20px;
+      width: min(980px, 96vw); max-height: 92vh; overflow-y: auto; display: flex; flex-direction: column; gap: 12px;
+    }
+    .apps-section { background: #020617; border: 1px solid #1e293b; border-radius: 8px; padding: 10px 12px; }
+    .apps-checks { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 8px 0; }
+    .apps-checks label { display: flex; align-items: center; gap: 6px; font-size: 13px; color: #e2e8f0; margin: 0; cursor: pointer; }
+    .apps-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    .apps-table th, .apps-table td { border: 1px solid #1e293b; padding: 6px 8px; text-align: center; }
+    .apps-table th { background: #0f172a; color: #94a3b8; position: sticky; top: 0; }
+    .badge { display: inline-block; padding: 2px 7px; border-radius: 5px; font-size: 11px; font-weight: 700; white-space: nowrap; }
+    .b-ok { background: rgba(16,185,129,0.2); color: #6ee7b7; border: 1px solid #059669; }
+    .b-warn { background: rgba(245,158,11,0.2); color: #fcd34d; border: 1px solid #d97706; }
+    .b-miss { background: rgba(100,116,139,0.18); color: #94a3b8; }
+    .b-busy { background: rgba(14,165,233,0.22); color: #7dd3fc; border: 1px solid #0284c7; }
+    .b-err { background: rgba(239,68,68,0.22); color: #fca5a5; border: 1px solid #dc2626; }
+    .pkg-row { display: flex; justify-content: space-between; align-items: center; padding: 4px 0; border-bottom: 1px solid #1e293b; font-size: 12px; }
   </style>
 </head>
 <body>
@@ -197,9 +214,11 @@
       <button class="btn btn-slate" style="padding:5px;font-size:11px;" onclick="addNewDesk()">+ Thêm bàn</button>
       <button class="btn btn-slate" style="padding:5px;font-size:11px;" onclick="resetDefaultLayout()">↺ Mặc định</button>
     </div>
+    <button class="btn btn-slate" onclick="openAppsModal()">📦 Phần mềm phòng máy</button>
     <button class="btn btn-slate" onclick="openConfigModal()">⚙ Cài đặt phòng & Net</button>
     <button class="btn btn-slate" onclick="syncOta()">🚀 Cập nhật OTA</button>
-    <div style="text-align:center;font-size:10.5px;color:#64748b;margin-top:2px;" id="verLabel">LabManager-CGen v1.2.0</div>
+    <button id="btnLogout" class="btn btn-red" style="display:none;" onclick="doLogout()">🚪 Đăng xuất</button>
+    <div style="text-align:center;font-size:10.5px;color:#64748b;margin-top:2px;" id="verLabel">LabManager-CGen v1.3.0</div>
   </aside>
 
   <div class="main-wrap">
@@ -231,10 +250,10 @@
   </div>
 
   <div class="modal" id="cfgModal">
-    <div class="modal-body">
+    <div class="modal-body" style="overflow-y:auto;">
       <div class="cfg-card">
         <div style="display:flex;justify-content:space-between;align-items:center;">
-          <strong style="font-size:16px;">⚙ Cài đặt phòng máy & Bộ lọc Web</strong>
+          <strong style="font-size:16px;">⚙ Cài đặt phòng máy, Wi-Fi & Bộ lọc Web</strong>
           <button class="btn btn-slate" style="width:auto;padding:4px 10px;" onclick="closeConfigModal()">✕</button>
         </div>
         <div>
@@ -244,6 +263,12 @@
         <div>
           <label>Mã phòng / Token tách mạng LAN (để trống nếu trường chỉ có 1 phòng):</label>
           <input id="cfgLabCode" placeholder="VD: S420 (khớp với mã nhập lúc cài máy học sinh)" />
+        </div>
+        <div style="display:grid;grid-template-columns:auto 1fr;gap:10px;align-items:center;background:#020617;border:1px solid #1e293b;border-radius:7px;padding:8px 10px;">
+          <label style="display:flex;align-items:center;gap:6px;margin:0;color:#e2e8f0;cursor:pointer;">
+            <input type="checkbox" id="cfgWifiEnabled" style="width:auto;" /> Khóa Wi-Fi
+          </label>
+          <input id="cfgWifiSsid" placeholder="SSID Wi-Fi được phép (VD: NSHM-STAFF)" />
         </div>
         <div>
           <label>Danh sách tên miền được phép truy cập khi đang Khóa Net (cách nhau bởi dấu phẩy):</label>
@@ -256,10 +281,98 @@
             <button type="button" class="preset-chip" onclick="appendPresetDomains('classroom.google.com,accounts.google.com')">+ Google Classroom</button>
           </div>
         </div>
+        <div style="background:#020617;border:1px solid #1e293b;border-radius:7px;padding:10px;">
+          <label style="color:#fbbf24;">🔐 Mật khẩu bảo vệ Web Dashboard (<span id="authStatusText">Chưa đặt</span>):</label>
+          <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:6px;align-items:center;">
+            <input type="password" id="cfgCurPass" placeholder="Mật khẩu hiện tại (nếu có)" />
+            <input type="password" id="cfgNewPass" placeholder="Mật khẩu mới (trống = gỡ)" />
+            <button type="button" class="btn btn-amber" style="width:auto;white-space:nowrap;" onclick="saveDashboardPassword()">Cập nhật MK</button>
+          </div>
+        </div>
         <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
           <button class="btn btn-slate" style="width:auto;" onclick="closeConfigModal()">Hủy</button>
           <button class="btn btn-green" style="width:auto;" onclick="saveConfigModal()">💾 Lưu & Áp dụng ngay</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal" id="appsModal">
+    <div class="modal-body">
+      <div class="apps-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong style="font-size:16px;">📦 Quản lý & Cài đặt Phần mềm Phòng máy (All Users)</strong>
+          <div style="display:flex;gap:8px;">
+            <button class="btn btn-slate" style="width:auto;padding:5px 10px;" onclick="scanAppsAll()">🔄 Quét lại kiểm kê</button>
+            <button class="btn btn-slate" style="width:auto;padding:5px 10px;" onclick="closeAppsModal()">✕</button>
+          </div>
+        </div>
+
+        <div class="apps-section">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <div>
+              <strong style="font-size:13px;">1. Kho bộ cài Offline trên Máy Giáo viên</strong>
+              <span style="font-size:11px;color:#64748b;margin-left:6px;" id="pkgDirHint">(C:\ProgramData\LabManager-CGen\packages)</span>
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <input type="file" id="pkgFileInput" accept=".exe,.msi" style="display:none;" onchange="uploadPackageFile(this)" />
+              <button class="btn btn-blue" style="width:auto;padding:5px 10px;font-size:12px;" onclick="document.getElementById('pkgFileInput').click()">⬆ Tải bộ cài (.exe/.msi) lên</button>
+            </div>
+          </div>
+          <div id="pkgUploadMsg" style="font-size:11.5px;color:#38bdf8;margin-top:4px;display:none;"></div>
+          <div id="pkgListBox" style="margin-top:6px;"></div>
+        </div>
+
+        <div class="apps-section">
+          <strong style="font-size:13px;">2. Cài đặt tự động im lặng (quyền SYSTEM — All Users)</strong>
+          <div class="apps-checks">
+            <label><input type="checkbox" class="app-chk" value="python" /> Python 3 (Add to PATH)</label>
+            <label><input type="checkbox" class="app-chk" value="mariadb" /> MariaDB Server</label>
+            <label><input type="checkbox" class="app-chk" value="heidisql" /> HeidiSQL</label>
+            <label><input type="checkbox" class="app-chk" value="inkscape" /> Inkscape</label>
+            <label><input type="checkbox" class="app-chk" value="gimp" /> GIMP</label>
+            <label><input type="checkbox" class="app-chk" value="thonny" /> Thonny</label>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+            <select id="installTargetSelect" class="side-select" style="width:auto;min-width:190px;">
+              <option value="0">Tất cả máy đang Online</option>
+            </select>
+            <input id="mariadbRootPass" placeholder="Mật khẩu root MariaDB (mặc định Lab@2026)" style="background:#0f172a;color:#f8fafc;border:1px solid #334155;border-radius:7px;padding:7px 9px;font-size:12px;width:250px;" />
+            <button class="btn btn-green" style="width:auto;" onclick="installSelectedApps()">⬇ Cài đặt ngay</button>
+          </div>
+          <div style="font-size:11px;color:#64748b;margin-top:6px;">
+            Ưu tiên phân phối qua LAN từ thư mục <code>packages\</code> (không nghẽn mạng). Nếu chưa có file offline và máy đang mở Net, Service sẽ thử cài qua <code>winget --scope machine</code>.
+          </div>
+        </div>
+
+        <div class="apps-section" style="max-height:320px;overflow:auto;">
+          <strong style="font-size:13px;display:block;margin-bottom:6px;">3. Bảng kiểm kê trạng thái phần mềm (máy Online)</strong>
+          <table class="apps-table">
+            <thead>
+              <tr>
+                <th>Máy</th>
+                <th>Python 3</th>
+                <th>MariaDB</th>
+                <th>HeidiSQL</th>
+                <th>Inkscape</th>
+                <th>GIMP</th>
+                <th>Thonny</th>
+              </tr>
+            </thead>
+            <tbody id="appsInvBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal" id="loginModal" style="z-index:100;">
+    <div class="modal-body">
+      <div class="cfg-card" style="width:min(360px,92vw);">
+        <strong style="font-size:18px;text-align:center;">🔐 Đăng nhập LabManager-CGen</strong>
+        <input type="password" id="loginPassInput" placeholder="Nhập mật khẩu quản trị Giáo viên..." onkeydown="if(event.key==='Enter')submitLogin()" />
+        <div id="loginErrMsg" style="color:#f87171;font-size:12px;display:none;"></div>
+        <button class="btn btn-blue" onclick="submitLogin()">Đăng nhập</button>
       </div>
     </div>
   </div>
@@ -598,10 +711,16 @@
     async function openConfigModal() {
       try {
         const res = await fetch('/api/config');
+        if (res.status === 401) { showLoginModal(); return; }
         const cfg = await res.json();
         document.getElementById('cfgLabName').value = cfg.lab_name || '';
         document.getElementById('cfgLabCode').value = cfg.lab_code || '';
         document.getElementById('cfgWhitelist').value = cfg.whitelist || '';
+        document.getElementById('cfgWifiEnabled').checked = cfg.wifi_lock_enabled !== false;
+        document.getElementById('cfgWifiSsid').value = cfg.wifi_ssid || '';
+        document.getElementById('cfgCurPass').value = '';
+        document.getElementById('cfgNewPass').value = '';
+        document.getElementById('authStatusText').textContent = cfg.auth_enabled ? 'Đang bật' : 'Chưa đặt';
       } catch (e) {}
       document.getElementById('cfgModal').style.display = 'flex';
     }
@@ -621,20 +740,207 @@
       const payload = {
         lab_name: document.getElementById('cfgLabName').value.trim(),
         lab_code: document.getElementById('cfgLabCode').value.trim(),
-        whitelist: document.getElementById('cfgWhitelist').value.trim()
+        whitelist: document.getElementById('cfgWhitelist').value.trim(),
+        wifi_lock_enabled: document.getElementById('cfgWifiEnabled').checked,
+        wifi_ssid: document.getElementById('cfgWifiSsid').value.trim()
       };
-      await fetch('/api/config', {
+      const res = await fetch('/api/config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });
+      if (res.status === 401) { showLoginModal(); return; }
       closeConfigModal();
+    }
+
+    async function saveDashboardPassword() {
+      const curPw = document.getElementById('cfgCurPass').value;
+      const newPw = document.getElementById('cfgNewPass').value;
+      const res = await fetch('/api/password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ current_password: curPw, new_password: newPw })
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(json.error || 'Không cập nhật được mật khẩu!');
+        return;
+      }
+      document.getElementById('cfgCurPass').value = '';
+      document.getElementById('cfgNewPass').value = '';
+      document.getElementById('authStatusText').textContent = newPw ? 'Đang bật' : 'Chưa đặt';
+      document.getElementById('btnLogout').style.display = newPw ? 'flex' : 'none';
+      alert(newPw ? 'Đã bật mật khẩu bảo vệ Web Dashboard!' : 'Đã gỡ mật khẩu bảo vệ Web Dashboard.');
+    }
+
+    function openAppsModal() {
+      document.getElementById('appsModal').style.display = 'flex';
+      loadPackagesList();
+      if (lastStatus) renderAppsInventory(lastStatus);
+    }
+
+    function closeAppsModal() {
+      document.getElementById('appsModal').style.display = 'none';
+    }
+
+    async function loadPackagesList() {
+      try {
+        const res = await fetch('/api/packages');
+        if (res.status === 401) { showLoginModal(); return; }
+        const data = await res.json();
+        if (data.packages_dir) {
+          document.getElementById('pkgDirHint').textContent = '(' + data.packages_dir + ')';
+        }
+        const box = document.getElementById('pkgListBox');
+        if (!data.files || data.files.length === 0) {
+          box.innerHTML = '<div style="font-size:12px;color:#64748b;font-style:italic;">Chưa có file bộ cài nào. Hãy tải file .exe/.msi lên hoặc copy trực tiếp vào thư mục packages\\.</div>';
+          return;
+        }
+        box.innerHTML = data.files.map(f => {
+          const mb = (f.size / (1024 * 1024)).toFixed(1);
+          const tag = f.app_id ? `<span class="badge b-ok">${escHtml(f.app_id)}</span>` : '<span class="badge b-miss">tùy chỉnh</span>';
+          return `<div class="pkg-row">
+            <span><b>${escHtml(f.name)}</b> <span style="color:#64748b;">(${mb} MB)</span> ${tag}</span>
+            <button class="desk-ctrl-btn" style="color:#fca5a5;" onclick="deletePackageFile('${escHtml(f.name)}')">Xóa</button>
+          </div>`;
+        }).join('');
+      } catch (e) {}
+    }
+
+    async function uploadPackageFile(input) {
+      const file = input.files && input.files[0];
+      if (!file) return;
+      const msg = document.getElementById('pkgUploadMsg');
+      msg.style.display = 'block';
+      msg.textContent = `Đang tải ${file.name} (${(file.size / 1048576).toFixed(1)} MB) lên Server...`;
+      try {
+        const res = await fetch('/api/packages/upload?name=' + encodeURIComponent(file.name), {
+          method: 'POST',
+          body: file
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+          msg.style.color = '#fca5a5';
+          msg.textContent = data.error || 'Tải lên thất bại!';
+        } else {
+          msg.style.color = '#6ee7b7';
+          msg.textContent = `Đã lưu thành công ${file.name} vào kho packages\\.`;
+          loadPackagesList();
+        }
+      } catch (e) {
+        msg.style.color = '#fca5a5';
+        msg.textContent = 'Lỗi mạng khi tải file lên!';
+      }
+      input.value = '';
+    }
+
+    async function deletePackageFile(name) {
+      if (!confirm(`Xóa bộ cài "${name}" khỏi Server?`)) return;
+      await sendCmd('delete_package', 0, { name });
+      loadPackagesList();
+    }
+
+    async function scanAppsAll() {
+      await sendCmd('apps_scan', 0);
+    }
+
+    async function installSelectedApps() {
+      const checked = Array.from(document.querySelectorAll('.app-chk:checked')).map(c => c.value);
+      if (checked.length === 0) return alert('Hãy tích chọn ít nhất 1 phần mềm cần cài!');
+      const target = parseInt(document.getElementById('installTargetSelect').value, 10) || 0;
+      const dbPw = document.getElementById('mariadbRootPass').value.trim();
+      const targetLabel = target === 0 ? 'TẤT CẢ MÁY ĐANG ONLINE' : `MÁY ${String(target).padStart(2, '0')}`;
+      if (!confirm(`Gửi lệnh cài đặt [${checked.join(', ')}] tới ${targetLabel}?`)) return;
+      for (const appId of checked) {
+        await sendCmd('install_app', target, { app_id: appId, db_password: dbPw });
+      }
+      alert('Đã gửi lệnh cài đặt! Theo dõi tiến độ trực tiếp trong bảng kiểm kê bên dưới.');
+    }
+
+    function renderAppsInventory(data) {
+      const sel = document.getElementById('installTargetSelect');
+      if (sel) {
+        const prev = sel.value;
+        sel.innerHTML = '<option value="0">Tất cả máy đang Online</option>';
+        for (const st of data.stations) {
+          if (st.online) {
+            const opt = document.createElement('option');
+            opt.value = String(st.id);
+            opt.textContent = `Máy ${String(st.id).padStart(2, '0')}`;
+            sel.appendChild(opt);
+          }
+        }
+        if (Array.from(sel.options).some(o => o.value === prev)) sel.value = prev;
+      }
+
+      const tbody = document.getElementById('appsInvBody');
+      if (!tbody) return;
+      const appIds = ['python', 'mariadb', 'heidisql', 'inkscape', 'gimp', 'thonny'];
+      const onlineStations = data.stations.filter(s => s.online);
+      if (onlineStations.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="7" style="color:#64748b;font-style:italic;">Chưa có máy học sinh nào Online.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = onlineStations.map(st => {
+        const appMap = {};
+        (st.apps || []).forEach(a => { appMap[a.id] = a; });
+        const instMap = st.install_status || {};
+        const cells = appIds.map(aid => {
+          const inst = instMap[aid];
+          if (inst && (inst.state === 'queued' || inst.state === 'downloading' || inst.state === 'installing')) {
+            const lbl = inst.state === 'queued' ? 'Chờ...' : (inst.state === 'downloading' ? 'Đang tải' : 'Đang cài');
+            return `<td title="${escHtml(inst.message || '')}"><span class="badge b-busy">⏳ ${lbl}</span></td>`;
+          }
+          if (inst && inst.state === 'error') {
+            return `<td title="${escHtml(inst.message || '')}"><span class="badge b-err">❌ Lỗi</span></td>`;
+          }
+          const a = appMap[aid];
+          if (!a || a.status === 'missing') return '<td><span class="badge b-miss">—</span></td>';
+          if (a.status === 'per_user') return `<td title="${escHtml(a.detail || '')}"><span class="badge b-warn">⚠ Per-user</span></td>`;
+          const verShort = a.version ? ' ' + escHtml(a.version.split(' ')[0].slice(0, 8)) : '';
+          return `<td title="${escHtml(a.detail || '')}"><span class="badge b-ok">✓${verShort}</span></td>`;
+        }).join('');
+        return `<tr><td><b>M${String(st.id).padStart(2, '0')}</b></td>${cells}</tr>`;
+      }).join('');
+    }
+
+    function showLoginModal() {
+      document.getElementById('loginModal').style.display = 'flex';
+      document.getElementById('loginPassInput').focus();
+    }
+
+    async function submitLogin() {
+      const pw = document.getElementById('loginPassInput').value;
+      const err = document.getElementById('loginErrMsg');
+      err.style.display = 'none';
+      const res = await fetch('/api/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: pw })
+      });
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({}));
+        err.textContent = j.error || 'Sai mật khẩu!';
+        err.style.display = 'block';
+        return;
+      }
+      document.getElementById('loginModal').style.display = 'none';
+      document.getElementById('loginPassInput').value = '';
+      document.getElementById('btnLogout').style.display = 'flex';
+      loadAppData();
+      connectWs();
+    }
+
+    async function doLogout() {
+      await fetch('/api/logout', { method: 'POST' });
+      location.reload();
     }
 
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         closeZoom();
         closeConfigModal();
+        closeAppsModal();
       }
     });
 
@@ -677,6 +983,10 @@
       }
 
       document.getElementById('verLabel').textContent = 'LabManager-CGen v' + data.server_version;
+      document.getElementById('btnLogout').style.display = data.auth_enabled ? 'flex' : 'none';
+      if (document.getElementById('appsModal').style.display === 'flex') {
+        renderAppsInventory(data);
+      }
 
       const configuredSlots = getAllConfiguredSlots();
       const unmappedOnline = [];
@@ -733,8 +1043,11 @@
       document.getElementById('stLocked').textContent = lockedCnt;
     }
 
+    let wsConn = null;
     function connectWs() {
+      if (wsConn && (wsConn.readyState === WebSocket.OPEN || wsConn.readyState === WebSocket.CONNECTING)) return;
       const ws = new WebSocket(`ws://${location.host}/ws/dashboard`);
+      wsConn = ws;
       ws.binaryType = 'arraybuffer';
       ws.onmessage = (ev) => {
         if (typeof ev.data === 'string') {
@@ -759,11 +1072,24 @@
           }
         }
       };
-      ws.onclose = () => setTimeout(connectWs, 1000);
+      ws.onclose = () => { wsConn = null; setTimeout(connectWs, 1500); };
     }
 
-    loadAppData();
-    connectWs();
+    async function bootstrap() {
+      try {
+        const res = await fetch('/api/auth');
+        const auth = await res.json();
+        document.getElementById('btnLogout').style.display = auth.auth_required ? 'flex' : 'none';
+        if (auth.auth_required && !auth.authenticated) {
+          showLoginModal();
+          return;
+        }
+      } catch (e) {}
+      loadAppData();
+      connectWs();
+    }
+
+    bootstrap();
   </script>
 </body>
 </html>

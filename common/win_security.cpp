@@ -116,11 +116,43 @@ bool IsIpv4Literal(const std::string& s) {
   return inet_pton(AF_INET, s.c_str(), &addr) == 1;
 }
 
+bool IsPrivateIpv4HostOrder(uint32_t ipHost) {
+  uint8_t a = static_cast<uint8_t>((ipHost >> 24) & 0xFF);
+  uint8_t b = static_cast<uint8_t>((ipHost >> 16) & 0xFF);
+  if (a == 10) return true;                          // 10.0.0.0/8
+  if (a == 172 && b >= 16 && b <= 31) return true;   // 172.16.0.0/12
+  if (a == 192 && b == 168) return true;             // 192.168.0.0/16
+  return false;
+}
+
+int CountPrefixBits(uint32_t maskHost) {
+  int bits = 0;
+  for (int i = 31; i >= 0; --i) {
+    if (maskHost & (1u << i)) ++bits;
+    else break;
+  }
+  return bits;
+}
+
 bool IsInternalSubnetIp(const std::string& host) {
   if (host == "localhost" || host == "127.0.0.1" || host == "::1") return true;
   if (host.rfind("127.", 0) == 0) return true;
-  if (host.rfind("10.10.10.", 0) == 0) return true;
-  if (host.rfind("10.34.34.", 0) == 0) return true;
+  if (!IsIpv4Literal(host)) return false;
+
+  in_addr addr{};
+  if (inet_pton(AF_INET, host.c_str(), &addr) != 1) return false;
+  uint32_t ipHost = ntohl(addr.S_un.S_addr);
+
+  auto subnets = GetLocalLanSubnets();
+  for (const auto& sn : subnets) {
+    in_addr netAddr{}, maskAddr{};
+    if (inet_pton(AF_INET, sn.network.c_str(), &netAddr) == 1 &&
+        inet_pton(AF_INET, sn.mask.c_str(), &maskAddr) == 1) {
+      uint32_t netHost = ntohl(netAddr.S_un.S_addr);
+      uint32_t maskHost = ntohl(maskAddr.S_un.S_addr);
+      if ((ipHost & maskHost) == netHost) return true;
+    }
+  }
   return false;
 }
 
@@ -294,6 +326,58 @@ bool RunHiddenProcess(const std::wstring& cmdLine, uint32_t timeoutMs, std::stri
   return waitRc == WAIT_OBJECT_0 && exitCode == 0;
 }
 
+std::vector<LanSubnet> GetLocalLanSubnets() {
+  std::vector<LanSubnet> out;
+  std::set<std::string> seen;
+
+  WSADATA wsa{};
+  bool wsaStarted = (WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+  SOCKET sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  if (sock != INVALID_SOCKET) {
+    INTERFACE_INFO ifList[32] = {};
+    DWORD bytesRet = 0;
+    if (WSAIoctl(sock, SIO_GET_INTERFACE_LIST, nullptr, 0, ifList, sizeof(ifList),
+                 &bytesRet, nullptr, nullptr) == 0) {
+      size_t count = bytesRet / sizeof(INTERFACE_INFO);
+      for (size_t i = 0; i < count; ++i) {
+        DWORD flags = ifList[i].iiFlags;
+        if (!(flags & IFF_UP) || (flags & IFF_LOOPBACK)) continue;
+        if (ifList[i].iiAddress.Address.sa_family != AF_INET) continue;
+
+        uint32_t ipHost = ntohl(ifList[i].iiAddress.AddressIn.sin_addr.s_addr);
+        uint32_t maskHost = ntohl(ifList[i].iiNetmask.AddressIn.sin_addr.s_addr);
+        if (!IsPrivateIpv4HostOrder(ipHost)) continue;
+
+        // Giới hạn mask tối thiểu /16 để tránh mở nhầm quá rộng khi cấu hình subnet đặc biệt
+        int prefix = CountPrefixBits(maskHost);
+        if (prefix < 16 || prefix > 30) {
+          prefix = 24;
+          maskHost = 0xFFFFFF00u;
+        }
+        uint32_t netHost = ipHost & maskHost;
+
+        in_addr netAddr{}, maskAddr{};
+        netAddr.S_un.S_addr = htonl(netHost);
+        maskAddr.S_un.S_addr = htonl(maskHost);
+        char netBuf[INET_ADDRSTRLEN] = {};
+        char maskBuf[INET_ADDRSTRLEN] = {};
+        if (inet_ntop(AF_INET, &netAddr, netBuf, sizeof(netBuf)) &&
+            inet_ntop(AF_INET, &maskAddr, maskBuf, sizeof(maskBuf))) {
+          std::string cidr = std::string(netBuf) + "/" + std::to_string(prefix);
+          if (seen.insert(cidr).second) {
+            out.push_back({netBuf, maskBuf, cidr});
+          }
+        }
+      }
+    }
+    closesocket(sock);
+  }
+  if (wsaStarted) {
+    // Không gọi WSACleanup để tránh ảnh hưởng socket đang dùng trong tiến trình
+  }
+  return out;
+}
+
 std::string LoadLastServerIp() {
   return Trim(WideToUtf8(ReadRegString(HKEY_LOCAL_MACHINE, kRegConfigPath, L"LastServerIP", L"")));
 }
@@ -317,9 +401,10 @@ SystemConfig LoadSystemConfig() {
   cfg.whitelist_csv = WideToUtf8(
       ReadRegString(HKEY_LOCAL_MACHINE, kRegConfigPath, L"Whitelist", Utf8ToWide(kDefaultWhitelistCsv)));
   if (cfg.whitelist_csv.empty()) cfg.whitelist_csv = kDefaultWhitelistCsv;
+  cfg.wifi_lock_enabled = ReadRegDword(HKEY_LOCAL_MACHINE, kRegConfigPath, L"WifiLockEnabled", 1) != 0;
   cfg.wifi_ssid = WideToUtf8(
       ReadRegString(HKEY_LOCAL_MACHINE, kRegConfigPath, L"WifiSsid", Utf8ToWide(kDefaultWifiSsid)));
-  if (cfg.wifi_ssid.empty()) cfg.wifi_ssid = kDefaultWifiSsid;
+  if (cfg.wifi_lock_enabled && cfg.wifi_ssid.empty()) cfg.wifi_ssid = kDefaultWifiSsid;
   return cfg;
 }
 
@@ -338,8 +423,9 @@ bool SaveSystemConfig(const SystemConfig& cfg) {
   ok &= WriteRegDword(HKEY_LOCAL_MACHINE, kRegConfigPath, L"NetLocked", cfg.net_locked ? 1 : 0);
   ok &= WriteRegString(HKEY_LOCAL_MACHINE, kRegConfigPath, L"Whitelist",
                        Utf8ToWide(cfg.whitelist_csv.empty() ? kDefaultWhitelistCsv : cfg.whitelist_csv));
-  ok &= WriteRegString(HKEY_LOCAL_MACHINE, kRegConfigPath, L"WifiSsid",
-                       Utf8ToWide(cfg.wifi_ssid.empty() ? kDefaultWifiSsid : cfg.wifi_ssid));
+  ok &= WriteRegDword(HKEY_LOCAL_MACHINE, kRegConfigPath, L"WifiLockEnabled",
+                      cfg.wifi_lock_enabled ? 1 : 0);
+  ok &= WriteRegString(HKEY_LOCAL_MACHINE, kRegConfigPath, L"WifiSsid", Utf8ToWide(cfg.wifi_ssid));
   return ok;
 }
 
@@ -373,9 +459,12 @@ std::string BuildPacScript(bool restrictNet, const std::string& serverIp,
       << "  var h = host.toLowerCase();\n"
       << "  if (isPlainHostName(h) ||\n"
       << "      h === \"localhost\" ||\n"
-      << "      h === \"127.0.0.1\" ||\n"
-      << "      shExpMatch(h, \"10.10.10.*\") ||\n"
-      << "      shExpMatch(h, \"10.34.34.*\")";
+      << "      h === \"127.0.0.1\"";
+
+  auto lanSubnets = GetLocalLanSubnets();
+  for (const auto& sn : lanSubnets) {
+    oss << " ||\n      isInNet(h, \"" << sn.network << "\", \"" << sn.mask << "\")";
+  }
 
   std::string cleanSrv = NormalizeDomainPattern(serverIp);
   if (!cleanSrv.empty()) {
@@ -498,9 +587,12 @@ bool ApplyWindowsFirewallNetLock(bool restrictNet, const std::string& serverIp,
     return true;
   }
 
-  // Khi khóa Net: xây dựng danh sách LAN + server IP
-  std::string lanIps = "127.0.0.0/8,::1,10.10.10.0/24,10.34.34.0/24,255.255.255.255";
+  // Khi khóa Net: tự động phát hiện dải mạng LAN IPv4 thực tế + server IP
+  std::string lanIps = "127.0.0.0/8,::1,255.255.255.255";
   std::set<std::string> extraLan;
+  for (const auto& sn : GetLocalLanSubnets()) {
+    extraLan.insert(sn.cidr);
+  }
   if (IsIpv4Literal(serverIp)) extraLan.insert(serverIp);
   if (IsIpv4Literal(lastServerIp)) extraLan.insert(lastServerIp);
   for (const auto& ip : extraLan) {
@@ -658,6 +750,58 @@ std::string ComputeFileSha256(const std::wstring& filePath) {
 
   CloseHandle(hFile);
   return hexOut;
+}
+
+std::string ComputeStringSha256(const std::string& input) {
+  HCRYPTPROV hProv = 0;
+  HCRYPTHASH hHash = 0;
+  std::string hexOut;
+
+  if (CryptAcquireContextW(&hProv, nullptr, nullptr, PROV_RSA_AES, CRYPT_VERIFYCONTEXT)) {
+    if (CryptCreateHash(hProv, CALG_SHA_256, 0, 0, &hHash)) {
+      if (CryptHashData(hHash, reinterpret_cast<const BYTE*>(input.data()),
+                        static_cast<DWORD>(input.size()), 0)) {
+        BYTE hash[32] = {};
+        DWORD hashLen = sizeof(hash);
+        if (CryptGetHashParam(hHash, HP_HASHVAL, hash, &hashLen, 0)) {
+          char hexBuf[65] = {};
+          for (DWORD i = 0; i < hashLen; ++i) {
+            snprintf(hexBuf + i * 2, 3, "%02x", hash[i]);
+          }
+          hexOut = hexBuf;
+        }
+      }
+      CryptDestroyHash(hHash);
+    }
+    CryptReleaseContext(hProv, 0);
+  }
+  return hexOut;
+}
+
+std::string GenerateRandomHexToken(size_t numBytes) {
+  if (numBytes == 0) numBytes = 16;
+  std::vector<BYTE> buf(numBytes);
+  HCRYPTPROV hProv = 0;
+  bool ok = false;
+  if (CryptAcquireContextW(&hProv, nullptr, nullptr, PROV_RSA_AES, CRYPT_VERIFYCONTEXT)) {
+    ok = (CryptGenRandom(hProv, static_cast<DWORD>(buf.size()), buf.data()) != FALSE);
+    CryptReleaseContext(hProv, 0);
+  }
+  if (!ok) {
+    LARGE_INTEGER li{};
+    QueryPerformanceCounter(&li);
+    for (size_t i = 0; i < buf.size(); ++i) {
+      buf[i] = static_cast<BYTE>((li.QuadPart >> (i % 48)) ^ (GetTickCount64() + i * 37));
+    }
+  }
+  std::string hex;
+  hex.reserve(buf.size() * 2);
+  static const char kHex[] = "0123456789abcdef";
+  for (BYTE b : buf) {
+    hex.push_back(kHex[(b >> 4) & 0x0F]);
+    hex.push_back(kHex[b & 0x0F]);
+  }
+  return hex;
 }
 
 std::wstring GetCurrentExecutableDir() {
