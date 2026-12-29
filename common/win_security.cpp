@@ -572,6 +572,8 @@ bool ApplyWindowsFirewallNetLock(bool restrictNet, const std::string& serverIp,
     RunHiddenProcess(L"netsh advfirewall firewall delete rule name=\"LabManager_NetLock_DHCP\"");
     RunHiddenProcess(L"netsh advfirewall firewall delete rule name=\"LabManager_NetLock_DNS_UDP\"");
     RunHiddenProcess(L"netsh advfirewall firewall delete rule name=\"LabManager_NetLock_DNS_TCP\"");
+    RunHiddenProcess(L"netsh advfirewall firewall delete rule name=\"LabManager_NetLock_MDNS\"");
+    RunHiddenProcess(L"netsh advfirewall firewall delete rule name=\"LabManager_NetLock_LLMNR\"");
     RunHiddenProcess(L"netsh advfirewall firewall delete rule name=\"LabManager_NetLock_Service\"");
     RunHiddenProcess(L"netsh advfirewall firewall delete rule name=\"LabManager_NetLock_Agent\"");
     for (int i = 1; i <= std::max(g_fwLastWlChunks, 8); ++i) {
@@ -616,13 +618,21 @@ bool ApplyWindowsFirewallNetLock(bool restrictNet, const std::string& serverIp,
     RunHiddenProcess(L"netsh advfirewall firewall add rule name=\"LabManager_NetLock_DNS_TCP\" "
                      L"dir=out action=allow protocol=TCP remoteport=53");
 
+    RunHiddenProcess(L"netsh advfirewall firewall delete rule name=\"LabManager_NetLock_MDNS\"");
+    RunHiddenProcess(L"netsh advfirewall firewall add rule name=\"LabManager_NetLock_MDNS\" "
+                     L"dir=out action=allow protocol=UDP remoteport=5353");
+
+    RunHiddenProcess(L"netsh advfirewall firewall delete rule name=\"LabManager_NetLock_LLMNR\"");
+    RunHiddenProcess(L"netsh advfirewall firewall add rule name=\"LabManager_NetLock_LLMNR\" "
+                     L"dir=out action=allow protocol=UDP remoteport=5355");
+
     std::wstring exeDir = GetCurrentExecutableDir();
     std::wstring svcExe = exeDir + L"\\lab_service.exe";
     std::wstring agentExe = exeDir + L"\\lab_agent.exe";
 
     RunHiddenProcess(L"netsh advfirewall firewall delete rule name=\"LabManager_NetLock_Service\"");
     RunHiddenProcess(L"netsh advfirewall firewall add rule name=\"LabManager_NetLock_Service\" "
-                     L"dir=out action=allow protocol=TCP remoteport=80,443 program=\"" + svcExe + L"\"");
+                     L"dir=out action=allow protocol=TCP remoteport=80,443,8000 program=\"" + svcExe + L"\"");
 
     RunHiddenProcess(L"netsh advfirewall firewall delete rule name=\"LabManager_NetLock_Agent\"");
     RunHiddenProcess(L"netsh advfirewall firewall add rule name=\"LabManager_NetLock_Agent\" "

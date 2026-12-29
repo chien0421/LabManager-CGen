@@ -24,7 +24,7 @@ function Write-LabLog {
   }
 }
 
-Write-LabLog "=== Bat dau cau hinh may Hoc Sinh LabManager-CGen v1.3.0 ==="
+Write-LabLog "=== Bat dau cau hinh may Hoc Sinh LabManager-CGen v1.4.0 ==="
 
 # 0. Don sach cac tien trinh / dich vu LabManager ban cu (Python/NSSM/VBS) & go khoa Proxy cu
 @("LabManagerService", "LabManagerAgent", "LabManagerClient", "LabClient") | ForEach-Object {
@@ -139,6 +139,21 @@ if (-not [string]::IsNullOrWhiteSpace($hsSid)) {
 "@
 }
 
+$denyHocSinhAppxXml = ""
+if (-not [string]::IsNullOrWhiteSpace($hsSid)) {
+  $denyHocSinhAppxXml = @"
+    <FilePublisherRule Id="d4000001-1111-4000-8000-000000000001" Name="Deny HocSinh Microsoft Store" Description="Chan Microsoft Store cho HocSinh" UserOrGroupSid="$hsSid" Action="Deny">
+      <Conditions><FilePublisherCondition PublisherName="*" ProductName="Microsoft.WindowsStore" BinaryName="*"><BinaryVersionRange LowSection="*" HighSection="*" /></FilePublisherCondition></Conditions>
+    </FilePublisherRule>
+    <FilePublisherRule Id="d4000001-1111-4000-8000-000000000002" Name="Deny HocSinh Snipping Tool" Description="Chan Snipping Tool cho HocSinh" UserOrGroupSid="$hsSid" Action="Deny">
+      <Conditions><FilePublisherCondition PublisherName="*" ProductName="Microsoft.ScreenSketch" BinaryName="*"><BinaryVersionRange LowSection="*" HighSection="*" /></FilePublisherCondition></Conditions>
+    </FilePublisherRule>
+    <FilePublisherRule Id="d4000001-1111-4000-8000-000000000003" Name="Deny HocSinh Store Purchase App" Description="Chan Store Purchase cho HocSinh" UserOrGroupSid="$hsSid" Action="Deny">
+      <Conditions><FilePublisherCondition PublisherName="*" ProductName="Microsoft.StorePurchaseApp" BinaryName="*"><BinaryVersionRange LowSection="*" HighSection="*" /></FilePublisherCondition></Conditions>
+    </FilePublisherRule>
+"@
+}
+
 $appLockerXml = @"
 <AppLockerPolicy Version="1">
   <RuleCollection Type="Exe" EnforcementMode="Enabled">
@@ -192,6 +207,18 @@ $denyHocSinhXml
     <FilePathRule Id="a3000001-1111-4000-8000-000000000005" Name="Allow Program Files x86 MSI" Description="Cho phep MSI trong Program Files (x86)" UserOrGroupSid="S-1-1-0" Action="Allow">
       <Conditions><FilePathCondition Path="%OSDRIVE%\Program Files (x86)\*" /></Conditions>
     </FilePathRule>
+  </RuleCollection>
+  <RuleCollection Type="Appx" EnforcementMode="Enabled">
+    <FilePublisherRule Id="a4000001-1111-4000-8000-000000000001" Name="Allow Administrators All Appx" Description="Khong chan admin" UserOrGroupSid="S-1-5-32-544" Action="Allow">
+      <Conditions><FilePublisherCondition PublisherName="*" ProductName="*" BinaryName="*"><BinaryVersionRange LowSection="*" HighSection="*" /></FilePublisherCondition></Conditions>
+    </FilePublisherRule>
+    <FilePublisherRule Id="a4000001-1111-4000-8000-000000000002" Name="Allow SYSTEM All Appx" Description="Khong chan SYSTEM" UserOrGroupSid="S-1-5-18" Action="Allow">
+      <Conditions><FilePublisherCondition PublisherName="*" ProductName="*" BinaryName="*"><BinaryVersionRange LowSection="*" HighSection="*" /></FilePublisherCondition></Conditions>
+    </FilePublisherRule>
+    <FilePublisherRule Id="a4000001-1111-4000-8000-000000000003" Name="Allow Signed Windows Packaged Apps" Description="Cho phep ung dung he thong Windows 11" UserOrGroupSid="S-1-1-0" Action="Allow">
+      <Conditions><FilePublisherCondition PublisherName="*" ProductName="*" BinaryName="*"><BinaryVersionRange LowSection="*" HighSection="*" /></FilePublisherCondition></Conditions>
+    </FilePublisherRule>
+$denyHocSinhAppxXml
   </RuleCollection>
 </AppLockerPolicy>
 "@
@@ -258,22 +285,64 @@ if (-not [string]::IsNullOrWhiteSpace($WifiSsid)) {
   netsh wlan delete filter permission=denyall networktype=infrastructure | Out-Null
 }
 
-# An bieu tuong dieu khien mang tren taskbar rieng cho tai khoan HocSinh (khong anh huong admin)
+# Chan sideload MSIX/AppX dev mode (tranh cai livewallpaper/cursor ngoai le)
+$appxPol = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Appx"
+New-Item -Path $appxPol -Force | Out-Null
+Set-ItemProperty -Path $appxPol -Name "AllowDevelopmentWithoutDevLicense" -Value 0 -Type DWord
+
+# Ap dung chinh sach khoa chat rieng cho tai khoan HocSinh (khong anh huong admin):
+# an icon mang (neu khoa Wi-Fi), tat PrtSc/Snipping Tool, chan Microsoft Store, khoa Wallpaper/Cursor/Themes
+function Apply-HocSinhHivePolicies {
+  param([string]$RootKey, [bool]$HideNet)
+  $expPol = "$RootKey\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"
+  $sysPol = "$RootKey\Software\Microsoft\Windows\CurrentVersion\Policies\System"
+  $adPol  = "$RootKey\Software\Microsoft\Windows\CurrentVersion\Policies\ActiveDesktop"
+  $disPol = "$expPol\DisallowRun"
+  $kbPol  = "$RootKey\Control Panel\Keyboard"
+  $tabPol = "$RootKey\Software\Policies\Microsoft\TabletPC"
+  $stPol  = "$RootKey\Software\Policies\Microsoft\WindowsStore"
+  $perPol = "$RootKey\Software\Policies\Microsoft\Windows\Personalization"
+
+  @($expPol, $sysPol, $adPol, $disPol, $kbPol, $tabPol, $stPol, $perPol) | ForEach-Object {
+    New-Item -Path $_ -Force | Out-Null
+  }
+
+  if ($HideNet) {
+    Set-ItemProperty -Path $expPol -Name "HideSCAHealth" -Value 1 -Type DWord
+    Set-ItemProperty -Path $expPol -Name "HideSCANetwork" -Value 1 -Type DWord
+    Set-ItemProperty -Path $expPol -Name "NoNetworkConnections" -Value 1 -Type DWord
+  }
+
+  Set-ItemProperty -Path $adPol  -Name "NoChangingWallPaper" -Value 1 -Type DWord
+  Set-ItemProperty -Path $sysPol -Name "NoDispBackgroundPage" -Value 1 -Type DWord
+  Set-ItemProperty -Path $sysPol -Name "NoDispAppearancePage" -Value 1 -Type DWord
+  Set-ItemProperty -Path $sysPol -Name "NoDispScrSavPage" -Value 1 -Type DWord
+  Set-ItemProperty -Path $expPol -Name "NoThemesTab" -Value 1 -Type DWord
+  Set-ItemProperty -Path $expPol -Name "NoChangingMousePointers" -Value 1 -Type DWord
+  Set-ItemProperty -Path $expPol -Name "SettingsPageVisibility" -Value "hide:personalization;personalization-background;personalization-colors;personalization-themes;personalization-lockscreen;easeofaccess-mousepointer;mouse" -Type String
+  Set-ItemProperty -Path $perPol -Name "NoChangingLockScreen" -Value 1 -Type DWord
+
+  Set-ItemProperty -Path $kbPol  -Name "PrintScreenKeyForSnippingEnabled" -Value 0 -Type DWord
+  Set-ItemProperty -Path $tabPol -Name "DisableSnippingTool" -Value 1 -Type DWord
+  Set-ItemProperty -Path $stPol  -Name "RemoveWindowsStore" -Value 1 -Type DWord
+  Set-ItemProperty -Path $stPol  -Name "DisableStoreApps" -Value 1 -Type DWord
+
+  Set-ItemProperty -Path $expPol -Name "DisallowRun" -Value 1 -Type DWord
+  Set-ItemProperty -Path $disPol -Name "1" -Value "SnippingTool.exe" -Type String
+  Set-ItemProperty -Path $disPol -Name "2" -Value "ScreenClippingHost.exe" -Type String
+  Set-ItemProperty -Path $disPol -Name "3" -Value "ScreenSketch.exe" -Type String
+  Set-ItemProperty -Path $disPol -Name "4" -Value "WinStore.App.exe" -Type String
+  Set-ItemProperty -Path $disPol -Name "5" -Value "Microsoft.StorePurchaseApp.exe" -Type String
+}
+
+$hideNetForHs = -not [string]::IsNullOrWhiteSpace($WifiSsid)
 if (-not [string]::IsNullOrWhiteSpace($hsSid)) {
   $hsLoadedKey = "Registry::HKEY_USERS\$hsSid"
   if (Test-Path $hsLoadedKey) {
-    $expPol = "$hsLoadedKey\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"
-    New-Item -Path $expPol -Force | Out-Null
-    Set-ItemProperty -Path $expPol -Name "HideSCAHealth" -Value 1 -Type DWord
-    Set-ItemProperty -Path $expPol -Name "HideSCANetwork" -Value 1 -Type DWord
-    Set-ItemProperty -Path $expPol -Name "NoNetworkConnections" -Value 1 -Type DWord
+    Apply-HocSinhHivePolicies -RootKey $hsLoadedKey -HideNet $hideNetForHs
   } elseif (Test-Path "C:\Users\HocSinh\NTUSER.DAT") {
     reg.exe load "HKU\LabManagerHocSinhTemp" "C:\Users\HocSinh\NTUSER.DAT" | Out-Null
-    $expPol = "Registry::HKEY_USERS\LabManagerHocSinhTemp\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"
-    New-Item -Path $expPol -Force | Out-Null
-    Set-ItemProperty -Path $expPol -Name "HideSCAHealth" -Value 1 -Type DWord
-    Set-ItemProperty -Path $expPol -Name "HideSCANetwork" -Value 1 -Type DWord
-    Set-ItemProperty -Path $expPol -Name "NoNetworkConnections" -Value 1 -Type DWord
+    Apply-HocSinhHivePolicies -RootKey "Registry::HKEY_USERS\LabManagerHocSinhTemp" -HideNet $hideNetForHs
     [gc]::Collect()
     Start-Sleep -Milliseconds 300
     reg.exe unload "HKU\LabManagerHocSinhTemp" | Out-Null
@@ -332,4 +401,4 @@ if ($ResetAdminProfile -and $adminAccount) {
   New-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce" -Name "ResetAdminProfileOnce" -Value "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$resetScriptPath`"" -PropertyType String -Force | Out-Null
 }
 
-Write-LabLog "=== Hoan tat cau hinh may Hoc Sinh LabManager-CGen v1.3.0 ==="
+Write-LabLog "=== Hoan tat cau hinh may Hoc Sinh LabManager-CGen v1.4.0 ==="

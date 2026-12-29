@@ -128,7 +128,18 @@
     .ov-msg:hover { background: rgba(14, 165, 233, 0.85); }
     .ov-lock { background: rgba(217, 119, 6, 0.55); }
     .ov-lock:hover { background: rgba(217, 119, 6, 0.95); }
+    .ov-pwr { background: rgba(220, 38, 38, 0.55); }
+    .ov-pwr:hover { background: rgba(220, 38, 38, 0.95); }
     .ov-del { background: rgba(220, 38, 38, 0.75); }
+    .btn-row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+    .btn-row-2 .btn { padding: 7px 6px; font-size: 12px; }
+    .pc-net-pill {
+      margin-left: 4px; padding: 1px 5px; border-radius: 4px; font-size: 9.5px; font-weight: 700;
+      display: none; pointer-events: auto; cursor: pointer;
+    }
+    .pc-net-pill.locked { background: rgba(234, 88, 12, 0.85); color: #fff; display: inline-block; }
+    .pc-net-pill.open { background: rgba(16, 185, 129, 0.85); color: #fff; display: inline-block; }
+    .pc-net-pill.syncing { background: rgba(245, 158, 11, 0.9); color: #0f172a; display: inline-block; }
 
     .pc-overlay-name {
       position: absolute; left: 0; right: 0; bottom: 0; z-index: 3;
@@ -194,31 +205,36 @@
 
     <div class="sec-label">Thao tác lớp học</div>
     <button id="btnBcast" class="btn btn-purple" onclick="toggleTeacherBcast()">📡 Chiếu màn hình</button>
-    <button class="btn btn-blue" onclick="sendToastAll()">📢 Gửi thông báo lớp</button>
     <button id="btnNet" class="btn btn-orange" onclick="toggleNet()">🌐 Đang khóa Net</button>
-    <button class="btn btn-amber" onclick="sendCmd('lock', 0)">🔒 Khóa toàn bộ</button>
-    <button class="btn btn-green" onclick="sendCmd('unlock', 0)">🔓 Mở toàn bộ</button>
-    <button class="btn btn-blue" onclick="confirmPower('restart')">🔄 Restart hết</button>
-    <button class="btn btn-red" onclick="confirmPower('shutdown')">⏻ Tắt hết máy</button>
+    <div class="btn-row-2">
+      <button class="btn btn-amber" onclick="sendCmd('lock', 0)">🔒 Khóa hết</button>
+      <button class="btn btn-green" onclick="sendCmd('unlock', 0)">🔓 Mở hết</button>
+    </div>
+    <button class="btn btn-blue" onclick="sendToastAll()">📢 Nhắn toàn lớp</button>
+    <div class="btn-row-2">
+      <button class="btn btn-blue" onclick="confirmPower('restart', 0)">🔄 Restart</button>
+      <button class="btn btn-red" onclick="confirmPower('shutdown', 0)">⏻ Tắt hết</button>
+    </div>
 
     <div class="stat-box">
       <div style="font-weight:700;margin-bottom:4px;color:#cbd5e1;">Trạng thái phòng:</div>
       <div class="stat-row"><span style="color:#22c55e;">● Online:</span><b id="stOnline">0</b></div>
       <div class="stat-row"><span style="color:#94a3b8;">● Offline:</span><b id="stOffline">36</b></div>
       <div class="stat-row"><span style="color:#f59e0b;">● Đang khóa:</span><b id="stLocked">0</b></div>
+      <div class="stat-row"><span style="color:#38bdf8;">● Đồng bộ Net:</span><b id="stNetSync">0/0</b></div>
     </div>
 
-    <div class="sec-label">Bố cục & Hệ thống</div>
+    <div class="sec-label">Hệ thống & Phần mềm</div>
+    <button class="btn btn-slate" onclick="openAppsModal()">📦 Phần mềm (D:\LabApps)</button>
     <button id="btnEditLayout" class="btn btn-slate" onclick="toggleEditLayout()">🛠 Sửa bố cục phòng</button>
     <div id="layoutTools" style="display:none;grid-template-columns:1fr 1fr;gap:4px;">
       <button class="btn btn-slate" style="padding:5px;font-size:11px;" onclick="addNewDesk()">+ Thêm bàn</button>
       <button class="btn btn-slate" style="padding:5px;font-size:11px;" onclick="resetDefaultLayout()">↺ Mặc định</button>
     </div>
-    <button class="btn btn-slate" onclick="openAppsModal()">📦 Phần mềm phòng máy</button>
     <button class="btn btn-slate" onclick="openConfigModal()">⚙ Cài đặt phòng & Net</button>
     <button class="btn btn-slate" onclick="syncOta()">🚀 Cập nhật OTA</button>
     <button id="btnLogout" class="btn btn-red" style="display:none;" onclick="doLogout()">🚪 Đăng xuất</button>
-    <div style="text-align:center;font-size:10.5px;color:#64748b;margin-top:2px;" id="verLabel">LabManager-CGen v1.3.0</div>
+    <div style="text-align:center;font-size:10.5px;color:#64748b;margin-top:2px;" id="verLabel">LabManager-CGen v1.4.0</div>
   </aside>
 
   <div class="main-wrap">
@@ -237,10 +253,13 @@
   <div class="modal" id="zoomModal">
     <div class="modal-bar">
       <strong id="zoomTitle">MÁY 01</strong>
-      <div style="display:flex;gap:8px;">
-        <button class="btn btn-purple" style="width:auto;" onclick="presentStudent(currentZoomId)">📡 Chiếu máy này cho cả lớp</button>
-        <button class="btn btn-amber" style="width:auto;" onclick="sendCmd('lock', currentZoomId)">🔒 Khóa máy</button>
-        <button class="btn btn-green" style="width:auto;" onclick="sendCmd('unlock', currentZoomId)">🔓 Mở khóa</button>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button class="btn btn-purple" style="width:auto;" onclick="presentStudent(currentZoomId)">📡 Chiếu mẫu</button>
+        <button class="btn btn-amber" style="width:auto;" onclick="sendCmd('lock', currentZoomId)">🔒 Khóa</button>
+        <button class="btn btn-green" style="width:auto;" onclick="sendCmd('unlock', currentZoomId)">🔓 Mở</button>
+        <button class="btn btn-slate" style="width:auto;" onclick="resyncNetOne(currentZoomId)">🌐 Đồng bộ Net</button>
+        <button class="btn btn-blue" style="width:auto;" onclick="confirmPower('restart', currentZoomId)">🔄 Restart máy</button>
+        <button class="btn btn-red" style="width:auto;" onclick="confirmPower('shutdown', currentZoomId)">⏻ Tắt máy</button>
         <button class="btn btn-slate" style="width:auto;" onclick="closeZoom()">Đóng (ESC)</button>
       </div>
     </div>
@@ -261,8 +280,8 @@
           <input id="cfgLabName" placeholder="VD: Phòng Tin Học S420" />
         </div>
         <div>
-          <label>Mã phòng / Token tách mạng LAN (để trống nếu trường chỉ có 1 phòng):</label>
-          <input id="cfgLabCode" placeholder="VD: S420 (khớp với mã nhập lúc cài máy học sinh)" />
+          <label>Thư mục bộ cài phần mềm Offline (đọc song song với packages\):</label>
+          <input id="cfgPackagesDir" placeholder="VD: D:\LabApps" />
         </div>
         <div style="display:grid;grid-template-columns:auto 1fr;gap:10px;align-items:center;background:#020617;border:1px solid #1e293b;border-radius:7px;padding:8px 10px;">
           <label style="display:flex;align-items:center;gap:6px;margin:0;color:#e2e8f0;cursor:pointer;">
@@ -324,14 +343,20 @@
         </div>
 
         <div class="apps-section">
-          <strong style="font-size:13px;">2. Cài đặt tự động im lặng (quyền SYSTEM — All Users)</strong>
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+            <strong style="font-size:13px;">2. Cài đặt tự động im lặng (quyền SYSTEM — lô tối đa 5 máy/đợt)</strong>
+            <div id="batchStatusBar" style="display:none;align-items:center;gap:8px;font-size:12px;color:#38bdf8;">
+              <span id="batchStatusText"></span>
+              <button class="desk-ctrl-btn" style="color:#fca5a5;" onclick="cancelInstallQueue()">⏹ Hủy chờ</button>
+            </div>
+          </div>
           <div class="apps-checks">
-            <label><input type="checkbox" class="app-chk" value="python" /> Python 3 (Add to PATH)</label>
-            <label><input type="checkbox" class="app-chk" value="mariadb" /> MariaDB Server</label>
-            <label><input type="checkbox" class="app-chk" value="heidisql" /> HeidiSQL</label>
+            <label><input type="checkbox" class="app-chk" value="python" /> Python 3 (Add PATH)</label>
+            <label><input type="checkbox" class="app-chk" value="mariadb" /> MariaDB + HeidiSQL</label>
             <label><input type="checkbox" class="app-chk" value="inkscape" /> Inkscape</label>
-            <label><input type="checkbox" class="app-chk" value="gimp" /> GIMP</label>
+            <label><input type="checkbox" class="app-chk" value="gimp" /> GIMP 3</label>
             <label><input type="checkbox" class="app-chk" value="thonny" /> Thonny</label>
+            <label><input type="checkbox" class="app-chk" value="heidisql" /> HeidiSQL (nếu cài rời)</label>
           </div>
           <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
             <select id="installTargetSelect" class="side-select" style="width:auto;min-width:190px;">
@@ -341,7 +366,7 @@
             <button class="btn btn-green" style="width:auto;" onclick="installSelectedApps()">⬇ Cài đặt ngay</button>
           </div>
           <div style="font-size:11px;color:#64748b;margin-top:6px;">
-            Ưu tiên phân phối qua LAN từ thư mục <code>packages\</code> (không nghẽn mạng). Nếu chưa có file offline và máy đang mở Net, Service sẽ thử cài qua <code>winget --scope machine</code>.
+            Tự đọc trực tiếp bộ cài từ <code>D:\LabApps</code> &amp; <code>packages\</code>. <b>MariaDB 12.3.4 MSI đã kèm sẵn HeidiSQL</b> (chỉ cần tích <i>MariaDB + HeidiSQL</i>). Hàng đợi Server tự giới hạn tối đa <b>5 máy tải/cài cùng lúc</b> để bảo vệ Wi-Fi.
           </div>
         </div>
 
@@ -602,12 +627,13 @@
             ? `<button class="ov-btn ov-del" title="Gỡ máy khỏi bàn" onclick="removeSlotFromDesk(${dIdx},${sIdx})">✕</button>`
             : `<button class="ov-btn ov-bcast" title="Chiếu mẫu máy này" onclick="presentStudent(${pcId})">📺</button>
                <button class="ov-btn ov-msg" title="Gửi tin nhắn riêng" onclick="sendToastOne(${pcId})">💬</button>
-               <button class="ov-btn ov-lock" id="lockbtn-${pcId}" title="Khóa / Mở máy" onclick="toggleOneLock(${pcId})">🔒</button>`;
+               <button class="ov-btn ov-lock" id="lockbtn-${pcId}" title="Khóa / Mở máy" onclick="toggleOneLock(${pcId})">🔒</button>
+               <button class="ov-btn ov-pwr" title="Tắt nguồn máy này" onclick="confirmPower('shutdown', ${pcId})">⏻</button>`;
 
           card.innerHTML = `
             <img class="pc-full-img" id="img-${pcId}" alt="Máy ${pcId}" />
             <div class="pc-placeholder" id="txt-${pcId}">Chưa bật máy</div>
-            <div class="pc-badge-id"><i class="dot"></i>${String(pcId).padStart(2, '0')}</div>
+            <div class="pc-badge-id"><i class="dot"></i>${String(pcId).padStart(2, '0')}<span class="pc-net-pill" id="netpill-${pcId}" title="Bấm để đồng bộ lại Net cho máy này" onclick="event.stopPropagation();resyncNetOne(${pcId});"></span></div>
             <div class="pc-overlay-btns" onclick="event.stopPropagation()">${btnsHtml}</div>
             <div class="pc-overlay-name ${stu ? 'assigned' : ''}" title="${escHtml(stu ? stu.name : 'Chưa gán')}">
               ${stuLabel}
@@ -676,11 +702,24 @@
       sendCmd('resolution', 0, { height: res });
     }
 
-    function confirmPower(type) {
+    function confirmPower(type, target = 0) {
       const label = type === 'restart' ? 'KHỞI ĐỘNG LẠI' : 'TẮT NGUỒN';
-      if (confirm(`Xác nhận ${label} toàn bộ máy học sinh đang kết nối?`)) {
-        sendCmd(type, 0);
+      const targetTxt = target === 0
+        ? 'TOÀN BỘ máy học sinh đang kết nối'
+        : `MÁY ${String(target).padStart(2, '0')}`;
+      if (confirm(`Xác nhận ${label} ${targetTxt}?`)) {
+        sendCmd(type, target);
       }
+    }
+
+    function resyncNetOne(id) {
+      if (!id) return;
+      sendCmd('net_lock', id, { restrict: netLocked });
+    }
+
+    function cancelInstallQueue() {
+      if (!confirm('Hủy các lượt cài đặt đang chờ trong hàng đợi?')) return;
+      sendCmd('cancel_install_queue', 0);
     }
 
     function syncOta() {
@@ -714,7 +753,7 @@
         if (res.status === 401) { showLoginModal(); return; }
         const cfg = await res.json();
         document.getElementById('cfgLabName').value = cfg.lab_name || '';
-        document.getElementById('cfgLabCode').value = cfg.lab_code || '';
+        document.getElementById('cfgPackagesDir').value = cfg.packages_dir || 'D:\\LabApps';
         document.getElementById('cfgWhitelist').value = cfg.whitelist || '';
         document.getElementById('cfgWifiEnabled').checked = cfg.wifi_lock_enabled !== false;
         document.getElementById('cfgWifiSsid').value = cfg.wifi_ssid || '';
@@ -739,7 +778,7 @@
     async function saveConfigModal() {
       const payload = {
         lab_name: document.getElementById('cfgLabName').value.trim(),
-        lab_code: document.getElementById('cfgLabCode').value.trim(),
+        packages_dir: document.getElementById('cfgPackagesDir').value.trim(),
         whitelist: document.getElementById('cfgWhitelist').value.trim(),
         wifi_lock_enabled: document.getElementById('cfgWifiEnabled').checked,
         wifi_ssid: document.getElementById('cfgWifiSsid').value.trim()
@@ -799,9 +838,11 @@
         box.innerHTML = data.files.map(f => {
           const mb = (f.size / (1024 * 1024)).toFixed(1);
           const tag = f.app_id ? `<span class="badge b-ok">${escHtml(f.app_id)}</span>` : '<span class="badge b-miss">tùy chỉnh</span>';
+          const srcTag = f.source ? `<span style="color:#64748b;font-size:11px;margin-left:4px;">[${escHtml(f.source)}]</span>` : '';
+          const canDel = f.source && f.source.toLowerCase().includes('programdata');
           return `<div class="pkg-row">
-            <span><b>${escHtml(f.name)}</b> <span style="color:#64748b;">(${mb} MB)</span> ${tag}</span>
-            <button class="desk-ctrl-btn" style="color:#fca5a5;" onclick="deletePackageFile('${escHtml(f.name)}')">Xóa</button>
+            <span><b>${escHtml(f.name)}</b> <span style="color:#64748b;">(${mb} MB)</span> ${tag}${srcTag}</span>
+            ${canDel ? `<button class="desk-ctrl-btn" style="color:#fca5a5;" onclick="deletePackageFile('${escHtml(f.name)}')">Xóa</button>` : '<span style="font-size:11px;color:#475569;">nguồn gốc</span>'}
           </div>`;
         }).join('');
       } catch (e) {}
@@ -858,6 +899,19 @@
     }
 
     function renderAppsInventory(data) {
+      const bBar = document.getElementById('batchStatusBar');
+      const bTxt = document.getElementById('batchStatusText');
+      if (bBar && bTxt) {
+        const active = data.batch_active || 0;
+        const pending = data.batch_pending || 0;
+        if (active > 0 || pending > 0) {
+          bBar.style.display = 'flex';
+          bTxt.textContent = `Đang chạy: ${active}/5 máy | Đang chờ: ${pending} tác vụ`;
+        } else {
+          bBar.style.display = 'none';
+        }
+      }
+
       const sel = document.getElementById('installTargetSelect');
       if (sel) {
         const prev = sel.value;
@@ -990,12 +1044,13 @@
 
       const configuredSlots = getAllConfiguredSlots();
       const unmappedOnline = [];
-      let online = 0, lockedCnt = 0;
+      let online = 0, lockedCnt = 0, netSyncedCnt = 0;
 
       for (const st of data.stations) {
         if (st.online) {
           online++;
           if (st.locked) lockedCnt++;
+          if (st.net_synced && st.net_locked === netLocked) netSyncedCnt++;
           if (!configuredSlots.has(st.id)) unmappedOnline.push(st.id);
         }
 
@@ -1003,6 +1058,7 @@
         const txt = document.getElementById('txt-' + st.id);
         const img = document.getElementById('img-' + st.id);
         const lbtn = document.getElementById('lockbtn-' + st.id);
+        const npill = document.getElementById('netpill-' + st.id);
         if (!card) continue;
 
         const stu = getStudentAtStation(st.id);
@@ -1012,6 +1068,21 @@
           (stu && stu.watch ? ' watched' : '');
 
         if (lbtn) lbtn.textContent = st.locked ? '🔓' : '🔒';
+        if (npill) {
+          if (!st.online) {
+            npill.className = 'pc-net-pill';
+            npill.textContent = '';
+          } else if (!st.net_synced || st.net_locked !== netLocked) {
+            npill.className = 'pc-net-pill syncing';
+            npill.textContent = '⏳Net';
+          } else if (st.net_locked) {
+            npill.className = 'pc-net-pill locked';
+            npill.textContent = '🔒Net';
+          } else {
+            npill.className = 'pc-net-pill open';
+            npill.textContent = '🌐Net';
+          }
+        }
 
         if (st.online) {
           if (txt) {
@@ -1041,6 +1112,11 @@
       document.getElementById('stOnline').textContent = online;
       document.getElementById('stOffline').textContent = Math.max(0, totalSlots - online);
       document.getElementById('stLocked').textContent = lockedCnt;
+      const stNetSyncEl = document.getElementById('stNetSync');
+      if (stNetSyncEl) {
+        stNetSyncEl.textContent = `${netSyncedCnt}/${online}`;
+        stNetSyncEl.style.color = (online > 0 && netSyncedCnt < online) ? '#fbbf24' : '#38bdf8';
+      }
     }
 
     let wsConn = null;

@@ -35,7 +35,7 @@ constexpr UINT kWmAgentCmd = WM_APP + 20;
 constexpr int64_t kHeartbeatIntervalMs = 5000;
 constexpr int64_t kHeartbeatTimeoutMs = 15000;
 constexpr int64_t kDisconnectLockDelayMs = 15000;
-constexpr int64_t kStartupGraceMs = 10000;
+constexpr int64_t kStartupGraceMs = 20000;
 
 enum class UiCommandType {
   kLock,
@@ -197,6 +197,20 @@ void SendAppsInventoryToServer() {
   WsSendText(msg);
 }
 
+void SendNetStateToServer() {
+  if (!g_wsConnected.load()) return;
+  std::string reply;
+  if (SendServicePipeRequestWithReply("{\"cmd\":\"get_net_status\"}", reply)) {
+    bool netLocked = lm::JsonGetBool(reply, "net_locked", g_cfg.net_locked);
+    bool fwLocked = lm::JsonGetBool(reply, "fw_locked", netLocked);
+    g_cfg.net_locked = netLocked;
+    std::string msg = std::string("{\"type\":\"net_state\",\"net_locked\":") +
+                      (netLocked ? "true" : "false") +
+                      ",\"fw_locked\":" + (fwLocked ? "true" : "false") + "}";
+    WsSendText(msg);
+  }
+}
+
 std::atomic<bool> g_installPollActive{false};
 
 void InstallStatusPollLoop() {
@@ -338,6 +352,11 @@ void HandleServerTextCommand(const std::string& msg) {
     }
     req += "}";
     SendServicePipeRequest(req);
+    SendNetStateToServer();
+    std::thread([]() {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+      SendNetStateToServer();
+    }).detach();
   } else if (type == "wifi_config") {
     bool enabled = lm::JsonGetBool(msg, "enabled", true);
     std::string ssid = lm::Trim(lm::JsonGetString(msg, "ssid"));
@@ -509,7 +528,7 @@ void NetworkLoop() {
       continue;
     }
 
-    HINTERNET hSession = WinHttpOpen(L"LabManager-Agent/1.2",
+    HINTERNET hSession = WinHttpOpen(L"LabManager-Agent/1.4",
                                      WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0);
     if (!hSession) {
       Sleep(1000);
@@ -606,12 +625,14 @@ void NetworkLoop() {
                               std::to_string(g_cfg.station_id) +
                               ",\"version\":\"" + lm::JsonEscape(g_cfg.version) + "\"}";
           WsSendText(hello);
+          SendNetStateToServer();
           std::thread(SendAppsInventoryToServer).detach();
 
-          // Luồng Heartbeat PING/PONG mỗi 5 giây; quá 15 giây không phản hồi -> ngắt socket & kết nối lại
+          // Luồng Heartbeat PING/PONG mỗi 5 giây + đồng bộ trạng thái Net mỗi 15 giây
           std::atomic<bool> connAlive{true};
           std::thread hbThread([&]() {
             int64_t nextPingMs = NowSteadyMs() + kHeartbeatIntervalMs;
+            int pingCount = 0;
             while (connAlive.load() && !g_stop.load()) {
               int64_t now = NowSteadyMs();
               if (now - g_lastPongMs.load() >= kHeartbeatTimeoutMs) {
@@ -634,6 +655,10 @@ void NetworkLoop() {
                                              nullptr, 0);
                   }
                   break;
+                }
+                if (++pingCount >= 3) {
+                  pingCount = 0;
+                  SendNetStateToServer();
                 }
                 nextPingMs = now + kHeartbeatIntervalMs;
               }

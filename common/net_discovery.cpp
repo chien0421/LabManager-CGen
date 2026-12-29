@@ -71,7 +71,11 @@ bool TryParseServerReply(SOCKET sock, const std::string& expectedLabCode, Discov
   if (app != "LAB_MANAGER" && app != "LabManager-CGen") return false;
 
   std::string pktLab = JsonGetString(payload, "lab");
-  if (!expectedLabCode.empty() && pktLab != expectedLabCode) return false;
+  if (!expectedLabCode.empty() && !pktLab.empty() &&
+      _stricmp(pktLab.c_str(), expectedLabCode.c_str()) != 0) {
+    return false;
+  }
+  if (!expectedLabCode.empty() && pktLab.empty()) return false;
   if (expectedLabCode.empty() && !pktLab.empty()) return false;
 
   char ipStr[INET_ADDRSTRLEN] = {};
@@ -397,7 +401,7 @@ void RunServerDiscoveryLoop(std::atomic<bool>& stopFlag, uint16_t serverPort,
           std::string payload(buf, static_cast<size_t>(n));
           if (JsonGetString(payload, "app") == "LabManager-CGen-Probe") {
             std::string reqLab = JsonGetString(payload, "lab");
-            if (reqLab == labCode) {
+            if (_stricmp(reqLab.c_str(), labCode.c_str()) == 0) {
               sendto(sock, announce.c_str(), static_cast<int>(announce.size()), 0,
                      reinterpret_cast<sockaddr*>(&sender), senderLen);
             }

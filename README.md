@@ -1,4 +1,4 @@
-# LabManager-CGen — Hệ thống Quản lý Phòng Máy Thực Hành (v1.3.0)
+# LabManager-CGen — Hệ thống Quản lý Phòng Máy Thực Hành (v1.4.0)
 
 Hệ thống giám sát, điều khiển, bảo vệ và triển khai phần mềm cho phòng máy thực hành (hỗ trợ tối đa **64 máy**) viết thuần **C++17 Native** (`/MT`, Win32 API / Winsock2 / WinHTTP / GDI+):
 
@@ -9,7 +9,7 @@ Hệ thống giám sát, điều khiển, bảo vệ và triển khai phần m�
 
 ---
 
-## Tính năng chính (v1.3.0)
+## Tính năng chính (v1.4.0)
 
 ### 1. Giám sát & Trình chiếu màn hình
 - **Xem trực tiếp toàn phòng**: Lưới màn hình thu nhỏ (`320×180`, JPEG) tối ưu băng thông bằng loại bỏ khung hình trùng lặp (FNV-1a); lưu sẵn ảnh gần nhất để hiển thị ngay khi mở lại giao diện web.
@@ -18,32 +18,29 @@ Hệ thống giám sát, điều khiển, bảo vệ và triển khai phần m�
 - **Tùy chọn độ phân giải**: `720p` (1280×720), `900p` (1600×900), `1080p` (1920×1080) đồng bộ tức thì cho toàn lớp.
 
 ### 2. Điều khiển máy học sinh từ xa
-- **Khóa / Mở màn hình**: Từng máy hoặc toàn bộ phòng; phủ toàn màn hình kèm số máy và lý do, chặn tổ hợp phím `Win`, `Alt+Tab`, `Alt+F4`, `Ctrl+Esc`, `Alt+Esc`.
-- **Tự động khóa khi mất kết nối**: Tài khoản thường (`HocSinh`) sẽ tự động khóa màn hình nếu mất kết nối máy Giáo viên quá **15 giây** (sau 10 giây ân hạn lúc khởi động) và tự mở lại ngay khi kết nối lại. Tài khoản `Administrators` được miễn để bảo trì.
+- **Khóa / Mở màn hình**: Từng máy hoặc toàn bộ phòng; phủ toàn màn hình kèm số máy và lý do, chặn tổ hợp phím `Win`, `Alt+Tab`, `Alt+F4`, `Ctrl+Esc`, `Alt+Esc`, **`PrtSc` (`VK_SNAPSHOT`)**, `Win+Shift+S`, tự giữ cửa sổ khóa ở lớp trên cùng và đóng ngay `SnippingTool.exe`/`ScreenClippingHost.exe` nếu xuất hiện.
+- **Tự động khóa khi mất kết nối**: Tài khoản thường (`HocSinh`) sẽ tự động khóa màn hình nếu mất kết nối máy Giáo viên quá **15 giây** (sau 20 giây ân hạn lúc khởi động) và tự mở lại ngay khi kết nối lại. Tài khoản `Administrators` được miễn để bảo trì.
 - **Gửi thông báo nổi (Toast)**: Nhắc nhở riêng từng máy hoặc gửi toàn lớp.
-- **Điều khiển nguồn điện**: Tắt nguồn (`Shutdown`) hoặc Khởi động lại (`Restart`) toàn bộ máy học sinh thông qua quyền `SYSTEM` của Service.
+- **Điều khiển nguồn điện**: Tắt nguồn (`Shutdown`) hoặc Khởi động lại (`Restart`) **từng máy lẻ** (ngay trên ô máy hoặc trong cửa sổ Zoom) lẫn **toàn bộ phòng máy** thông qua quyền `SYSTEM` của Service.
 
-### 3. Khóa / Mở Internet 2 lớp & Bộ lọc Web (tự nhận diện subnet LAN)
-- **Tự động phát hiện dải mạng LAN nội bộ**: Thay vì cố định `10.10.10.0/24`, hệ thống tự đọc các dải mạng IPv4 private đang hoạt động (giới hạn tối thiểu `/16`) để áp dụng cho PAC và Firewall — triển khai được ngay trên mọi mạng trường học (`10.x`, `172.16.x`, `192.168.x`), giúp các dịch vụ nội bộ như MariaDB/Server luôn thông suốt.
+### 3. Khóa / Mở Internet 2 lớp & Đồng bộ trạng thái Net 2 chiều
+- **Chống khóa/mở Net hụt**: Máy học sinh báo cáo trạng thái `net_locked` & `Firewall` thực tế về máy Giáo viên; giao diện web hiển thị badge trạng thái Net trên từng ô máy (`🔒Net` / `🌐Net` / `⏳Net`) và Server tự động đẩy lại lệnh nếu máy nào bị lệch.
+- **Tự động phát hiện dải mạng LAN nội bộ**: Tự đọc các dải IPv4 private đang hoạt động (tối thiểu `/16`) cho cả PAC và Firewall, mở thêm mDNS (`UDP 5353`), LLMNR (`UDP 5355`) và `TCP 8000` cho `lab_service.exe` để kết nối Cold Boot và tải bộ cài LAN luôn thông suốt.
 - **Lớp 1 — Local PAC & Whitelist Proxy**: Tích hợp sẵn trong `lab_service.exe`, lọc lưu lượng HTTP và HTTPS `CONNECT`, chỉ cho phép mạng nội bộ và danh sách tên miền cho phép (whitelist).
-- **Lớp 2 — Windows Defender Firewall Outbound**: Khi bật khóa Net, đặt chính sách mặc định `blockinbound,blockoutbound`; chỉ mở DHCP, DNS, LAN, tiến trình LabManager và các IP phân giải được từ whitelist (kèm thu thập thêm IP từ DNS Cache cho tên miền CDN/wildcard).
+- **Lớp 2 — Windows Defender Firewall Outbound**: Khi bật khóa Net, đặt chính sách mặc định `blockinbound,blockoutbound`; chỉ mở DHCP, DNS, mDNS/LLMNR, LAN, tiến trình LabManager và các IP phân giải được từ whitelist (kèm DNS Cache cho tên miền CDN/wildcard).
 - **Chống lách proxy**: Áp dụng Group Policy cho Chrome và Edge để tắt **QUIC** (`QuicAllowed=0`) và tắt **DNS-over-HTTPS** (`DnsOverHttpsMode=off`), đồng thời tự kiểm tra và khôi phục Registry định kỳ mỗi 4 giây.
-- **Tùy chỉnh Whitelist trên giao diện web**: Hỗ trợ nút thêm nhanh cho **Canvas LMS & SSO**, **Azota**, **OLM**, **Scratch**, **Google Classroom**.
+- **Tùy chỉnh Whitelist trên giao diện web**: Hỗ trợ nút thêm nhanh cho **Canvas LMS & SSO**, **Azota**, **OLM**, **Scratch**, **Google Classroom** (tách tự động cả dấu phẩy lẫn xuống dòng).
 
-### 4. Kiểm kê & Cài đặt Phần mềm học tập tự động (All Users)
-Hỗ trợ 6 bộ công cụ phổ biến: **Python 3**, **MariaDB**, **HeidiSQL**, **Inkscape**, **GIMP**, **Thonny** (mở tại nút **📦 Phần mềm phòng máy** trên giao diện web):
-- **Kiểm kê tự động**: Mỗi máy học sinh tự quét Registry (`HKLM`/`WOW6432Node`/`HKCU`) và thư mục `AppData\Local\Programs\Python`, báo cáo trạng thái trực quan:
-  - `✓ vX.Y` *(xanh lá)* — đã cài đúng chế độ **All Users**.
-  - `⚠ Per-user` *(vàng)* — cài nhầm vào `AppData`, cần cài lại All Users.
-  - `—` *(xám)* — chưa cài.
-  - `⏳ Đang tải / Đang cài` / `❌ Lỗi` — tiến độ cài đặt thời gian thực.
-- **Kho bộ cài Offline qua LAN (`packages\`)**: Tải file `.exe`/`.msi` trực tiếp trên trình duyệt (streaming tối đa 600 MB) hoặc chép vào `C:\ProgramData\LabManager-CGen\packages\` trên máy Giáo viên để cả 36–64 máy tải nội bộ tốc độ cao, không nghẽn Internet.
-- **Cài đặt ngầm quyền `SYSTEM` (tuần tự, an toàn)**:
-  - **Python**: `/quiet InstallAllUsers=1 PrependPath=1 Include_test=0`
-  - **MariaDB (`.msi`)**: `/qn /norestart SERVICENAME=MariaDB PASSWORD="..."` *(cho phép nhập mật khẩu root ngay trên web, mặc định `Lab@2026`)*
-  - **HeidiSQL / GIMP / Thonny**: `/VERYSILENT /NORESTART /ALLUSERS /SUPPRESSMSGBOXES`
-  - **Inkscape**: `/qn ALLUSERS=1` (MSI) hoặc `/S` (EXE)
-  - Nếu chưa có file offline trong `packages\` và máy đang mở Net, Service tự dự phòng bằng `winget --scope machine --silent`.
+### 4. Kiểm kê & Cài đặt Phần mềm học tập tự động (`D:\LabApps`, lô 5 máy/đợt)
+Hỗ trợ 6 bộ công cụ: **Python 3**, **MariaDB + HeidiSQL**, **Inkscape**, **GIMP 3**, **Thonny** (mở tại nút **📦 Phần mềm (`D:\LabApps`)** trên giao diện web):
+- **Đọc trực tiếp từ `D:\LabApps`**: Server tự động tìm bộ cài trong `D:\LabApps` song song với `C:\ProgramData\LabManager-CGen\packages\` (có thể đổi đường dẫn trong Cài đặt hoặc tải file `.exe`/`.msi` lên từ trình duyệt).
+- **Hàng đợi theo lô tối đa 5 máy/đợt**: Khi cài cho cả phòng qua Wi-Fi `NSHM-STAFF`, Server tự giới hạn tối đa **5 máy tải/cài đồng thời** để tránh nghẽn mạng, hiển thị tiến độ lô kèm nút hủy hàng đợi.
+- **Cài đặt ngầm quyền `SYSTEM` (All Users, kiểm tra `>= 2 GB` trống ổ `C:`):**
+  - **Python 3**: `/quiet InstallAllUsers=1 InstallLauncherAllUsers=1 PrependPath=1 Include_test=0`
+  - **MariaDB 12.3.4 (`.msi`)**: `/qn /norestart SERVICENAME=MariaDB PORT=3306 UTF8=1 PASSWORD="..."` *(đã bao gồm sẵn HeidiSQL offline; tự bỏ qua nếu service `MariaDB` đã tồn tại)*
+  - **GIMP 3 / Thonny / HeidiSQL rời**: `/VERYSILENT /NORESTART /ALLUSERS /SUPPRESSMSGBOXES`
+  - **Inkscape**: `/S` (NSIS) hoặc `/qn ALLUSERS=1` (MSI)
+- **Kiểm kê tự động**: Quét Registry kết hợp kiểm tra file thực tế trong `C:\Program Files\` (nhận diện đầy đủ cả MariaDB lẫn HeidiSQL nhúng trong MariaDB), báo `✓`, `⚠ Per-user`, `—`, `⏳`, `❌`.
 
 ### 5. Bảo mật Dashboard, Wi-Fi động & Đa phòng máy
 - **Xác thực mật khẩu Web Dashboard (tùy chọn)**: Đặt/đổi/gỡ mật khẩu quản trị Giáo viên ngay trong **⚙ Cài đặt phòng & Net** (băm SHA-256 kèm salt ngẫu nhiên, phiên đăng nhập qua cookie `HttpOnly`). Khi quên mật khẩu, xóa hai trường `admin_password_salt` và `admin_password_hash` trong `C:\ProgramData\LabManager-CGen\server_config.json` rồi khởi động lại `lab_server.exe`.
@@ -55,7 +52,10 @@ Hỗ trợ 6 bộ công cụ phổ biến: **Python 3**, **MariaDB**, **HeidiSQL
 ### 6. Bảo vệ máy trạm học sinh
 - **Watchdog hồi sinh Agent**: Kiểm tra mỗi 2 giây và tự chạy lại `lab_agent.exe` nếu bị tắt.
 - **Quản lý tài khoản học sinh**: Tạo/chuẩn hóa tài khoản Standard User `HocSinh` (AutoLogon không mật khẩu), đặt mật khẩu bảo vệ cho `admin` (mặc định `Admin@Lab2026`, đổi được khi cài đặt) và **xóa các tài khoản local user lạ** ngoài danh sách cho phép (`Administrator`, `DefaultAccount`, `Guest`, `WDAGUtilityAccount`, `admin`, `HocSinh`).
-- **Chống chạy game / phần mềm lậu**: Áp dụng cả **AppLocker** (Exe, Script, MSI) và **Software Restriction Policies (SRP)** — chỉ cho phép chạy từ `Windows`, `Program Files`, `Program Files (x86)`, chặn chạy từ `LocalAppData`, `Roaming`, `Downloads`, `Desktop` và USB (`E:`–`H:`). Không chặn `Administrators` và `SYSTEM`.
+- **Chống chạy game / phần mềm lậu & khóa chặt cá nhân hóa cho `HocSinh`**:
+  - Áp dụng **AppLocker** (Exe, Script, MSI, **Appx**) + **SRP (`PolicyScope=1`)**: chỉ cho chạy từ `Windows`, `Program Files`, `Program Files (x86)`, chặn `LocalAppData`, `Roaming`, `Downloads`, `Desktop`, USB (`E:`–`H:`).
+  - Khóa riêng cho `HocSinh` (không ảnh hưởng `admin`/`SYSTEM`, tự phục hồi mỗi 30 giây): chặn **Microsoft Store**, chặn **Snipping Tool / phím `PrtSc`**, chặn sideload AppX/MSIX và khóa đổi **Wallpaper, Cursor, Themes** (`DisallowRun` + `SettingsPageVisibility` + `ActiveDesktop`/`System` Policy).
+- **Bảo mật Named Pipe**: `lab_service.exe` xác thực đường dẫn tiến trình gọi vào `\\.\pipe\LabManagerSvc` (chỉ chấp nhận `lab_agent.exe` trong thư mục cài đặt).
 - **Tối ưu phòng máy**: Tắt Windows Fast Startup (`HiberbootEnabled=0`), tắt Windows Recovery (`reagentc /disable`), tắt tiết kiệm điện card Wi-Fi, tạo thư mục bài thực hành chung `D:\BaiTapTinHoc` (dự phòng `C:\BaiTapTinHoc`), tự dọn bản Python/NSSM/VBS cũ.
 
 ### 7. Bố cục phòng máy, Sơ đồ lớp & Công cụ dạy học
@@ -136,7 +136,7 @@ reg delete "HKLM\SYSTEM\CurrentControlSet\Services\iphlpsvc\Parameters\ProxyMgr"
 
 ---
 
-## Giới hạn hiện tại (chưa triển khai trong v1.3.0)
+## Giới hạn hiện tại (chưa triển khai trong v1.4.0)
 - Chưa có điều khiển chuột/bàn phím từ xa (Remote Control).
 - Chưa có phát đề / thu bài tập qua LAN.
 - Chưa có quản lý danh sách tiến trình hoặc khóa/mở USB lưu trữ động từ giao diện web.

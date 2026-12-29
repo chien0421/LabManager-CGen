@@ -1,5 +1,5 @@
 #define MyAppName "LabManager-CGen"
-#define MyAppVersion "1.3.0"
+#define MyAppVersion "1.4.0"
 #define MyAppPublisher "LabManager-CGen"
 #define MyAppURL "https://github.com/chien0421/LabManager-CGen"
 
@@ -53,11 +53,11 @@ Source: "..\server\web\*"; DestDir: "{app}\web"; Components: teacher; Flags: ign
 [Registry]
 Root: HKLM; Subkey: "SOFTWARE\LabManager"; ValueType: dword; ValueName: "StationId"; ValueData: "{code:GetStationId}"; Components: student; Flags: uninsdeletekey
 Root: HKLM; Subkey: "SOFTWARE\LabManager"; ValueType: string; ValueName: "ServerIp"; ValueData: "{code:GetServerIp}"; Components: student
-Root: HKLM; Subkey: "SOFTWARE\LabManager"; ValueType: string; ValueName: "AuthToken"; ValueData: "{code:GetLabCode}"; Components: student
+Root: HKLM; Subkey: "SOFTWARE\LabManager"; ValueType: string; ValueName: "AuthToken"; ValueData: ""; Components: student
 Root: HKLM; Subkey: "SOFTWARE\LabManager"; ValueType: dword; ValueName: "ServerPort"; ValueData: 8000; Components: student
 Root: HKLM; Subkey: "SOFTWARE\LabManager"; ValueType: string; ValueName: "Version"; ValueData: "{#MyAppVersion}"; Components: student
 Root: HKLM; Subkey: "SOFTWARE\LabManager"; ValueType: dword; ValueName: "NetLocked"; ValueData: 1; Components: student
-Root: HKLM; Subkey: "SOFTWARE\LabManager"; ValueType: dword; ValueName: "WifiLockEnabled"; ValueData: 1; Components: student
+Root: HKLM; Subkey: "SOFTWARE\LabManager"; ValueType: dword; ValueName: "WifiLockEnabled"; ValueData: "{code:GetWifiLockEnabled}"; Components: student
 Root: HKLM; Subkey: "SOFTWARE\LabManager"; ValueType: string; ValueName: "WifiSsid"; ValueData: "{code:GetWifiSsid}"; Components: student
 Root: HKLM; Subkey: "SYSTEM\CurrentControlSet\Control\Session Manager\Power"; ValueType: dword; ValueName: "HiberbootEnabled"; ValueData: 0; Components: student
 Root: HKLM; Subkey: "SOFTWARE\Policies\Google\Chrome"; ValueType: string; ValueName: "DnsOverHttpsMode"; ValueData: "off"; Components: student
@@ -133,16 +133,14 @@ procedure InitializeWizard();
 begin
   StudentPage := CreateInputQueryPage(wpSelectTasks,
     'Cau hinh May Hoc Sinh',
-    'Nhap so thu tu may (1 - 64), dia chi du phong va ma phong (neu co)',
+    'Nhap so thu tu may (1 - 64), dia chi du phong va Wi-Fi phong may',
     'He thong tu dong tim may Giao vien qua mang LAN/Wi-Fi. Chi can dien dung So thu tu may:');
   StudentPage.Add('So thu tu may (1 - 64):', False);
   StudentPage.Add('IP hoac ten may Giao vien du phong:', False);
-  StudentPage.Add('Ma phong / Token (de trong neu chi co 1 phong):', False);
   StudentPage.Add('SSID Wi-Fi khoa cung (de trong neu dung cap LAN):', False);
   StudentPage.Values[0] := DetectDefaultStationId();
   StudentPage.Values[1] := 's420.local';
-  StudentPage.Values[2] := '';
-  StudentPage.Values[3] := 'NSHM-STAFF';
+  StudentPage.Values[2] := 'NSHM-STAFF';
 
   AdminPassPage := CreateInputQueryPage(StudentPage.ID,
     'Mat khau tai khoan Admin',
@@ -188,14 +186,17 @@ begin
   if Result = '' then Result := 's420.local';
 end;
 
-function GetLabCode(Param: String): String;
+function GetWifiSsid(Param: String): String;
 begin
   Result := Trim(StudentPage.Values[2]);
 end;
 
-function GetWifiSsid(Param: String): String;
+function GetWifiLockEnabled(Param: String): String;
 begin
-  Result := Trim(StudentPage.Values[3]);
+  if GetWifiSsid('') <> '' then
+    Result := '1'
+  else
+    Result := '0';
 end;
 
 function GetAdminPass(Param: String): String;

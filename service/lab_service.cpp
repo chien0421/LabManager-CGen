@@ -52,6 +52,7 @@ std::mutex g_fwWakeMutex;
 std::condition_variable g_fwWakeCv;
 bool g_fwSyncRequested = false;
 bool g_fwForceFull = false;
+std::atomic<bool> g_fwAppliedLocked{true};
 
 std::string g_appliedWifiSsid;
 bool g_wifiFilterApplied = false;
@@ -109,10 +110,10 @@ std::wstring ResolveWingetExePath() {
 
 bool DownloadPackageFromServer(const std::string& serverIp, uint16_t serverPort,
                                const std::string& pkgFile, const std::wstring& destPath) {
-  HINTERNET hSession = WinHttpOpen(L"LabManager-Service-Pkg/1.3",
+  HINTERNET hSession = WinHttpOpen(L"LabManager-Service-Pkg/1.4",
                                    WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0);
   if (!hSession) return false;
-  WinHttpSetTimeouts(hSession, 5000, 5000, 15000, 120000);
+  WinHttpSetTimeouts(hSession, 5000, 5000, 30000, 300000);
 
   std::wstring wHost = lm::Utf8ToWide(serverIp);
   std::wstring wPath = L"/packages/" + lm::Utf8ToWide(pkgFile);
@@ -192,6 +193,40 @@ bool RunInstallerWithExitCode(const std::wstring& cmdLine, uint32_t timeoutMs, D
   return (outExitCode == 0 || outExitCode == 3010 || outExitCode == 1641);
 }
 
+bool HasEnoughDiskSpace(const std::wstring& path, uint64_t minBytes) {
+  ULARGE_INTEGER freeAvail{};
+  if (!GetDiskFreeSpaceExW(path.c_str(), &freeAvail, nullptr, nullptr)) return true;
+  return freeAvail.QuadPart >= minBytes;
+}
+
+bool IsWindowsServiceInstalled(const wchar_t* svcName) {
+  SC_HANDLE hScm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+  if (!hScm) return false;
+  SC_HANDLE hSvc = OpenServiceW(hScm, svcName, SERVICE_QUERY_STATUS);
+  bool exists = (hSvc != nullptr);
+  if (hSvc) CloseServiceHandle(hSvc);
+  CloseServiceHandle(hScm);
+  return exists;
+}
+
+void CleanAndSecureTmpPkgDir() {
+  std::wstring tmpDir = lm::GetServerDataDir() + L"\\tmp_pkg";
+  CreateDirectoryW(tmpDir.c_str(), nullptr);
+  lm::RunHiddenProcess(
+      L"icacls.exe \"" + tmpDir +
+      L"\" /inheritance:r /grant:r Administrators:(OI)(CI)F SYSTEM:(OI)(CI)F",
+      5000);
+  WIN32_FIND_DATAW fd{};
+  HANDLE hFind = FindFirstFileW((tmpDir + L"\\*").c_str(), &fd);
+  if (hFind != INVALID_HANDLE_VALUE) {
+    do {
+      if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+      DeleteFileW((tmpDir + L"\\" + fd.cFileName).c_str());
+    } while (FindNextFileW(hFind, &fd));
+    FindClose(hFind);
+  }
+}
+
 std::wstring BuildSilentInstallCmd(const std::string& appId, const std::wstring& pkgPath,
                                    const std::string& dbPassword) {
   bool isMsi = (pkgPath.size() >= 4 &&
@@ -204,7 +239,7 @@ std::wstring BuildSilentInstallCmd(const std::string& appId, const std::wstring&
       }
       if (safePw.empty()) safePw = "Lab@2026";
       return L"msiexec.exe /i \"" + pkgPath +
-             L"\" /qn /norestart SERVICENAME=MariaDB PASSWORD=\"" +
+             L"\" /qn /norestart SERVICENAME=MariaDB PORT=3306 UTF8=1 PASSWORD=\"" +
              lm::Utf8ToWide(safePw) + L"\"";
     }
     return L"msiexec.exe /i \"" + pkgPath + L"\" /qn /norestart ALLUSERS=1";
@@ -212,7 +247,8 @@ std::wstring BuildSilentInstallCmd(const std::string& appId, const std::wstring&
 
   // Các trình cài .exe
   if (appId == "python") {
-    return L"\"" + pkgPath + L"\" /quiet InstallAllUsers=1 PrependPath=1 Include_test=0";
+    return L"\"" + pkgPath +
+           L"\" /quiet InstallAllUsers=1 InstallLauncherAllUsers=1 PrependPath=1 Include_test=0";
   }
   if (appId == "heidisql" || appId == "gimp" || appId == "thonny") {
     return L"\"" + pkgPath + L"\" /VERYSILENT /NORESTART /ALLUSERS /SUPPRESSMSGBOXES";
@@ -238,6 +274,22 @@ void InstallWorkerThread() {
     const lm::AppSpec* spec = lm::FindAppSpec(job.app_id);
     if (!spec) {
       PushInstallEvent(job.app_id, "error", "Phan mem khong duoc ho tro: " + job.app_id);
+      std::lock_guard<std::mutex> lock(g_installMutex);
+      g_installBusy.store(!g_installQueue.empty());
+      continue;
+    }
+
+    if (job.app_id == "mariadb" && IsWindowsServiceInstalled(L"MariaDB")) {
+      PushInstallEvent(job.app_id, "done",
+                       "MariaDB da duoc cai dat san (service MariaDB dang ton tai)");
+      std::lock_guard<std::mutex> lock(g_installMutex);
+      g_installBusy.store(!g_installQueue.empty());
+      continue;
+    }
+
+    if (!HasEnoughDiskSpace(L"C:\\", 2ULL * 1024ULL * 1024ULL * 1024ULL)) {
+      PushInstallEvent(job.app_id, "error", "O C: con duoi 2GB dung luong trong, dung cai dat");
+      std::lock_guard<std::mutex> lock(g_installMutex);
       g_installBusy.store(!g_installQueue.empty());
       continue;
     }
@@ -643,9 +695,11 @@ void FirewallWorkerThread() {
     }
 
     if (doSync || cfgCopy.net_locked) {
-      lm::ApplyWindowsFirewallNetLock(cfgCopy.net_locked, cfgCopy.server_ip,
-                                      cfgCopy.last_server_ip, cfgCopy.whitelist_csv,
-                                      forceFull);
+      if (lm::ApplyWindowsFirewallNetLock(cfgCopy.net_locked, cfgCopy.server_ip,
+                                          cfgCopy.last_server_ip, cfgCopy.whitelist_csv,
+                                          forceFull)) {
+        g_fwAppliedLocked.store(cfgCopy.net_locked);
+      }
     }
   }
 }
@@ -809,10 +863,33 @@ void EnforceWifiLockTick(const std::string& targetSsid, bool forceFilterRefresh)
   WlanCloseHandle(hClient, nullptr);
 }
 
-// Ẩn biểu tượng điều khiển mạng trên taskbar chỉ riêng cho tài khoản HocSinh
-void ApplyHocSinhExplorerPolicies(DWORD sessionId) {
+void SetHkuDword(const std::wstring& sid, const wchar_t* relPath, const wchar_t* name, DWORD val) {
+  std::wstring full = sid + L"\\" + relPath;
+  HKEY hKey = nullptr;
+  if (RegCreateKeyExW(HKEY_USERS, full.c_str(), 0, nullptr, REG_OPTION_NON_VOLATILE,
+                      KEY_SET_VALUE, nullptr, &hKey, nullptr) == ERROR_SUCCESS) {
+    RegSetValueExW(hKey, name, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&val), sizeof(DWORD));
+    RegCloseKey(hKey);
+  }
+}
+
+void SetHkuString(const std::wstring& sid, const wchar_t* relPath, const wchar_t* name,
+                  const wchar_t* val) {
+  std::wstring full = sid + L"\\" + relPath;
+  HKEY hKey = nullptr;
+  if (RegCreateKeyExW(HKEY_USERS, full.c_str(), 0, nullptr, REG_OPTION_NON_VOLATILE,
+                      KEY_SET_VALUE, nullptr, &hKey, nullptr) == ERROR_SUCCESS) {
+    RegSetValueExW(hKey, name, 0, REG_SZ, reinterpret_cast<const BYTE*>(val),
+                   static_cast<DWORD>((wcslen(val) + 1) * sizeof(wchar_t)));
+    RegCloseKey(hKey);
+  }
+}
+
+// Áp dụng bộ chính sách khóa chặt riêng cho tài khoản HocSinh (không ảnh hưởng admin/SYSTEM):
+// ẩn icon mạng (nếu khóa Wi-Fi), tắt PrtSc/Snipping Tool, chặn Store, khóa Wallpaper/Cursor/Themes
+void ApplyHocSinhExplorerPolicies(DWORD sessionId, bool hideNetIcon, bool forceRefresh) {
   static DWORD lastAppliedSession = 0xFFFFFFFF;
-  if (sessionId == lastAppliedSession) return;
+  if (sessionId == lastAppliedSession && !forceRefresh) return;
 
   LPWSTR userNameBuf = nullptr;
   DWORD userNameBytes = 0;
@@ -838,26 +915,78 @@ void ApplyHocSinhExplorerPolicies(DWORD sessionId) {
       auto* pUser = reinterpret_cast<TOKEN_USER*>(buf.data());
       LPWSTR sidStr = nullptr;
       if (ConvertSidToStringSidW(pUser->User.Sid, &sidStr) && sidStr) {
-        std::wstring subKey = std::wstring(sidStr) +
-                              L"\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer";
-        HKEY hKey = nullptr;
-        if (RegCreateKeyExW(HKEY_USERS, subKey.c_str(), 0, nullptr, REG_OPTION_NON_VOLATILE,
-                            KEY_SET_VALUE, nullptr, &hKey, nullptr) == ERROR_SUCCESS) {
-          DWORD one = 1;
-          RegSetValueExW(hKey, L"HideSCAHealth", 0, REG_DWORD,
-                         reinterpret_cast<const BYTE*>(&one), sizeof(DWORD));
-          RegSetValueExW(hKey, L"HideSCANetwork", 0, REG_DWORD,
-                         reinterpret_cast<const BYTE*>(&one), sizeof(DWORD));
-          RegSetValueExW(hKey, L"NoNetworkConnections", 0, REG_DWORD,
-                         reinterpret_cast<const BYTE*>(&one), sizeof(DWORD));
-          RegCloseKey(hKey);
-          lastAppliedSession = sessionId;
+        std::wstring sid(sidStr);
+        const wchar_t* kExp = L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer";
+        const wchar_t* kSys = L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System";
+        const wchar_t* kAd = L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\ActiveDesktop";
+        const wchar_t* kDisallow =
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\DisallowRun";
+
+        if (hideNetIcon) {
+          SetHkuDword(sid, kExp, L"HideSCAHealth", 1);
+          SetHkuDword(sid, kExp, L"HideSCANetwork", 1);
+          SetHkuDword(sid, kExp, L"NoNetworkConnections", 1);
         }
+
+        // Chặn đổi Wallpaper, Themes, Con trỏ chuột & ẩn các trang cá nhân hóa trong Settings
+        SetHkuDword(sid, kAd, L"NoChangingWallPaper", 1);
+        SetHkuDword(sid, kSys, L"NoDispBackgroundPage", 1);
+        SetHkuDword(sid, kSys, L"NoDispAppearancePage", 1);
+        SetHkuDword(sid, kSys, L"NoDispScrSavPage", 1);
+        SetHkuDword(sid, kExp, L"NoThemesTab", 1);
+        SetHkuDword(sid, kExp, L"NoChangingMousePointers", 1);
+        SetHkuString(sid, kExp, L"SettingsPageVisibility",
+                     L"hide:personalization;personalization-background;personalization-colors;"
+                     L"personalization-themes;personalization-lockscreen;easeofaccess-mousepointer;mouse");
+        SetHkuDword(sid, L"Software\\Policies\\Microsoft\\Windows\\Personalization",
+                    L"NoChangingLockScreen", 1);
+
+        // Tắt phím PrtSc mở Snipping Tool & chặn ứng dụng chụp màn hình / Microsoft Store
+        SetHkuDword(sid, L"Control Panel\\Keyboard", L"PrintScreenKeyForSnippingEnabled", 0);
+        SetHkuDword(sid, L"Software\\Policies\\Microsoft\\TabletPC", L"DisableSnippingTool", 1);
+        SetHkuDword(sid, L"Software\\Policies\\Microsoft\\WindowsStore", L"RemoveWindowsStore", 1);
+        SetHkuDword(sid, L"Software\\Policies\\Microsoft\\WindowsStore", L"DisableStoreApps", 1);
+
+        SetHkuDword(sid, kExp, L"DisallowRun", 1);
+        SetHkuString(sid, kDisallow, L"1", L"SnippingTool.exe");
+        SetHkuString(sid, kDisallow, L"2", L"ScreenClippingHost.exe");
+        SetHkuString(sid, kDisallow, L"3", L"ScreenSketch.exe");
+        SetHkuString(sid, kDisallow, L"4", L"WinStore.App.exe");
+        SetHkuString(sid, kDisallow, L"5", L"Microsoft.StorePurchaseApp.exe");
+
+        lastAppliedSession = sessionId;
         LocalFree(sidStr);
       }
     }
   }
   CloseHandle(hUserToken);
+}
+
+// Xác thực tiến trình gọi vào Named Pipe (chỉ chấp nhận lab_agent.exe / lab_service.exe trong thư mục cài đặt)
+bool IsAuthorizedPipeClient(HANDLE hPipe) {
+  ULONG clientPid = 0;
+  if (!GetNamedPipeClientProcessId(hPipe, &clientPid) || clientPid == 0) {
+    return false;
+  }
+  HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, clientPid);
+  if (!hProc) return false;
+  wchar_t imgPath[MAX_PATH * 2] = {};
+  DWORD pathLen = static_cast<DWORD>(std::size(imgPath));
+  bool ok = false;
+  if (QueryFullProcessImageNameW(hProc, 0, imgPath, &pathLen)) {
+    std::wstring exeDir = lm::GetCurrentExecutableDir();
+    std::wstring expectedAgent = exeDir + L"\\lab_agent.exe";
+    std::wstring expectedSvc = exeDir + L"\\lab_service.exe";
+    if (_wcsicmp(imgPath, expectedAgent.c_str()) == 0 ||
+        _wcsicmp(imgPath, expectedSvc.c_str()) == 0) {
+      ok = true;
+    } else {
+      lm::AppendDiagnosticLog(L"service.log",
+                              "Rejected unauthorized pipe client: " + lm::WideToUtf8(imgPath));
+    }
+  }
+  CloseHandle(hProc);
+  return ok;
 }
 
 // Kiểm tra tiến trình lab_agent.exe có đang chạy trong phiên người dùng nào không
@@ -1070,12 +1199,22 @@ void PipeControlThread() {
     if (connected && !g_stopService.load()) {
       char buf[4096] = {};
       DWORD bytesRead = 0;
-      if (ReadFile(hPipe, buf, sizeof(buf) - 1, &bytesRead, nullptr) && bytesRead > 0) {
+      if (IsAuthorizedPipeClient(hPipe) &&
+          ReadFile(hPipe, buf, sizeof(buf) - 1, &bytesRead, nullptr) && bytesRead > 0) {
         std::string req(buf, bytesRead);
         std::string cmd = lm::JsonGetString(req, "cmd");
         std::string reply = "{\"ok\":false}";
 
-        if (cmd == "net_policy") {
+        if (cmd == "get_net_status") {
+          bool cfgLocked = true;
+          {
+            std::lock_guard<std::mutex> lock(g_cfgMutex);
+            cfgLocked = g_sysCfg.net_locked;
+          }
+          reply = std::string("{\"ok\":true,\"net_locked\":") +
+                  (cfgLocked ? "true" : "false") +
+                  ",\"fw_locked\":" + (g_fwAppliedLocked.load() ? "true" : "false") + "}";
+        } else if (cmd == "net_policy") {
           bool restrict = lm::JsonGetBool(req, "restrict", true);
           std::string ip = lm::JsonGetString(req, "server_ip");
           int port = lm::JsonGetInt(req, "server_port", 8000);
@@ -1193,15 +1332,18 @@ void WatchdogLoop() {
     Sleep(50);
   }
 
+  CleanAndSecureTmpPkgDir();
   {
     std::lock_guard<std::mutex> lock(g_cfgMutex);
     g_sysCfg = lm::LoadSystemConfig();
+    g_fwAppliedLocked.store(g_sysCfg.net_locked);
     lm::ApplySystemNetPolicy(g_sysCfg.net_locked, BuildCurrentPacUrlLocked());
   }
   RequestFirewallSync(true);
 
   int healTick = 0;
   int wifiFilterTick = 0;
+  int hsPolicyTick = 0;
 
   while (!g_stopService.load()) {
     bool wifiLockOn = false;
@@ -1212,11 +1354,13 @@ void WatchdogLoop() {
       wifiSsid = g_sysCfg.wifi_ssid;
     }
 
-    // 1. Watchdog hồi sinh lab_agent.exe & áp dụng chính sách ẩn icon mạng cho HocSinh
+    // 1. Watchdog hồi sinh lab_agent.exe & tự phục hồi chính sách khóa chặt HocSinh mỗi 30 giây
+    bool refreshHsPol = (++hsPolicyTick >= 15);
+    if (refreshHsPol) hsPolicyTick = 0;
     if (!g_updatingAgent.load()) {
       DWORD activeSession = WTSGetActiveConsoleSessionId();
       if (activeSession != 0xFFFFFFFF && activeSession != 0) {
-        if (wifiLockOn) ApplyHocSinhExplorerPolicies(activeSession);
+        ApplyHocSinhExplorerPolicies(activeSession, wifiLockOn, refreshHsPol);
         if (!IsAgentRunningInSession(activeSession)) {
           LaunchAgentInUserSession(activeSession);
         }

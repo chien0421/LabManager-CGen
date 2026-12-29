@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <map>
 #include <mutex>
@@ -51,6 +52,8 @@ struct StationState {
   SOCKET sock = INVALID_SOCKET;
   bool online = false;
   bool locked = false;
+  bool netLocked = true;
+  bool netSynced = false;
   std::string version = lm::kAppVersion;
   std::string ip;
   std::vector<uint8_t> lastThumb;
@@ -61,9 +64,10 @@ struct StationState {
 };
 
 std::mutex g_cfgMutex;
-std::string g_labName = "Phòng Tin Học";
+std::string g_labName = "Phòng Tin Học S420";
 std::string g_labCode;
 std::string g_whitelistCsv = lm::kDefaultWhitelistCsv;
+std::string g_packagesDir = "D:\\LabApps";
 bool g_wifiLockEnabled = true;
 std::string g_wifiSsid = lm::kDefaultWifiSsid;
 std::string g_adminPasswordSalt;
@@ -71,6 +75,19 @@ std::string g_adminPasswordHash;
 
 std::mutex g_authMutex;
 std::set<std::string> g_validSessions;
+
+constexpr size_t kMaxConcurrentInstalls = 5;
+
+struct BatchInstallItem {
+  int station_id = 0;
+  std::string app_id;
+  std::string pkg_file;
+  std::string db_password;
+};
+
+std::mutex g_batchMutex;
+std::deque<BatchInstallItem> g_batchQueue;
+std::map<int, std::chrono::steady_clock::time_point> g_batchActiveStations;
 
 StationState g_stations[kMaxStations + 1];
 
@@ -108,9 +125,10 @@ void SaveServerConfig() {
   std::lock_guard<std::mutex> lock(g_cfgMutex);
   std::ostringstream oss;
   oss << "{\n"
-      << "  \"config_version\": 3,\n"
+      << "  \"config_version\": 4,\n"
       << "  \"lab_name\": \"" << lm::JsonEscape(g_labName) << "\",\n"
       << "  \"lab_code\": \"" << lm::JsonEscape(g_labCode) << "\",\n"
+      << "  \"packages_dir\": \"" << lm::JsonEscape(g_packagesDir) << "\",\n"
       << "  \"net_locked\": " << (g_netLocked.load() ? "true" : "false") << ",\n"
       << "  \"stream_height\": " << g_streamHeight.load() << ",\n"
       << "  \"wifi_lock_enabled\": " << (g_wifiLockEnabled ? "true" : "false") << ",\n"
@@ -132,6 +150,8 @@ void LoadServerConfig() {
     std::string name = lm::JsonGetString(raw, "lab_name");
     if (!name.empty()) g_labName = name;
     g_labCode = lm::JsonGetString(raw, "lab_code");
+    std::string pkgDir = lm::Trim(lm::JsonGetString(raw, "packages_dir"));
+    if (!pkgDir.empty()) g_packagesDir = pkgDir;
     g_netLocked.store(lm::JsonGetBool(raw, "net_locked", true));
     int h = lm::JsonGetInt(raw, "stream_height", 900);
     if (h == 720 || h == 900 || h == 1080) g_streamHeight.store(h);
@@ -144,8 +164,9 @@ void LoadServerConfig() {
     g_adminPasswordSalt = lm::JsonGetString(raw, "admin_password_salt");
     g_adminPasswordHash = lm::JsonGetString(raw, "admin_password_hash");
 
-    // Nâng cấp tự động từ v1.1.0 lên v1.3.0: bổ sung đầy đủ domain SSO/OAuth của Canvas LMS
-    if (cfgVer < 3) {
+    // Nâng cấp tự động lên v1.4.0: xóa mã phòng (tránh lỗi 403 lệch mã cho phòng đơn S420) & chuẩn hóa Canvas domains
+    if (cfgVer < 4) {
+      g_labCode.clear();
       static const char* kRequiredCanvasDomains[] = {
           "4015.instructure.com",
           "*.instructure.com",
@@ -399,12 +420,126 @@ std::string BuildWifiConfigCommandJson() {
          ",\"ssid\":\"" + lm::JsonEscape(ssid) + "\"}";
 }
 
+bool DirExistsW(const std::wstring& path) {
+  DWORD attr = GetFileAttributesW(path.c_str());
+  return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+std::vector<std::wstring> GetPackageSearchDirs() {
+  std::vector<std::wstring> dirs;
+  std::string cfgDir;
+  {
+    std::lock_guard<std::mutex> lock(g_cfgMutex);
+    cfgDir = g_packagesDir;
+  }
+  if (!cfgDir.empty()) {
+    std::wstring wCfg = lm::Utf8ToWide(cfgDir);
+    if (DirExistsW(wCfg)) dirs.push_back(wCfg);
+  }
+  if (DirExistsW(L"D:\\LabApps")) {
+    bool already = false;
+    for (const auto& d : dirs) {
+      if (_wcsicmp(d.c_str(), L"D:\\LabApps") == 0) already = true;
+    }
+    if (!already) dirs.push_back(L"D:\\LabApps");
+  }
+  std::wstring defaultPkg = g_dataDir + L"\\packages";
+  CreateDirectoryW(defaultPkg.c_str(), nullptr);
+  bool hasDef = false;
+  for (const auto& d : dirs) {
+    if (_wcsicmp(d.c_str(), defaultPkg.c_str()) == 0) hasDef = true;
+  }
+  if (!hasDef) dirs.push_back(defaultPkg);
+  return dirs;
+}
+
+std::wstring ResolvePackageFullPath(const std::string& filename) {
+  if (!lm::IsSafePackageFilename(filename)) return L"";
+  std::wstring wName = lm::Utf8ToWide(filename);
+  for (const auto& dir : GetPackageSearchDirs()) {
+    std::wstring full = dir + L"\\" + wName;
+    DWORD attr = GetFileAttributesW(full.c_str());
+    if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+      return full;
+    }
+  }
+  return L"";
+}
+
+std::string FindMatchingPackageAcrossDirs(const std::string& appId) {
+  for (const auto& dir : GetPackageSearchDirs()) {
+    std::string found = lm::FindMatchingPackageFile(dir, appId);
+    if (!found.empty()) return found;
+  }
+  return "";
+}
+
+void PumpBatchInstallQueue() {
+  std::vector<BatchInstallItem> toDispatch;
+  {
+    std::lock_guard<std::mutex> lock(g_batchMutex);
+    auto now = std::chrono::steady_clock::now();
+    // Dọn các máy đã offline hoặc quá thời gian chờ 12 phút
+    for (auto it = g_batchActiveStations.begin(); it != g_batchActiveStations.end();) {
+      bool stillOnline = false;
+      {
+        std::lock_guard<std::mutex> stLock(g_stations[it->first].sendMutex);
+        stillOnline = g_stations[it->first].online;
+      }
+      auto elapsedSec = std::chrono::duration_cast<std::chrono::seconds>(now - it->second).count();
+      if (!stillOnline || elapsedSec > 720) {
+        it = g_batchActiveStations.erase(it);
+      } else {
+        ++it;
+      }
+    }
+
+    // Phát lệnh cho tối đa kMaxConcurrentInstalls (5) máy cùng lúc để tránh nghẽn Wi-Fi NSHM-STAFF
+    for (auto it = g_batchQueue.begin();
+         it != g_batchQueue.end() && g_batchActiveStations.size() < kMaxConcurrentInstalls;) {
+      int stId = it->station_id;
+      bool isOnline = false;
+      {
+        std::lock_guard<std::mutex> stLock(g_stations[stId].sendMutex);
+        isOnline = g_stations[stId].online;
+      }
+      if (!isOnline) {
+        it = g_batchQueue.erase(it);
+        continue;
+      }
+      if (g_batchActiveStations.count(stId) > 0) {
+        ++it;
+        continue;
+      }
+      toDispatch.push_back(*it);
+      g_batchActiveStations[stId] = now;
+      it = g_batchQueue.erase(it);
+    }
+  }
+
+  for (const auto& item : toDispatch) {
+    {
+      std::lock_guard<std::mutex> stLock(g_stations[item.station_id].sendMutex);
+      g_stations[item.station_id].installState[item.app_id] = "downloading";
+      g_stations[item.station_id].installMsg[item.app_id] = "Dang gui lenh cai dat (theo lo 5 may)...";
+    }
+    std::string cmd = "{\"type\":\"install_app\",\"app_id\":\"" + lm::JsonEscape(item.app_id) +
+                      "\",\"pkg_file\":\"" + lm::JsonEscape(item.pkg_file) +
+                      "\",\"db_password\":\"" + lm::JsonEscape(item.db_password) + "\"}";
+    SendToStationText(item.station_id, cmd);
+  }
+}
+
 std::string BuildPackagesListJson() {
-  std::wstring pkgDir = g_dataDir + L"\\packages";
-  CreateDirectoryW(pkgDir.c_str(), nullptr);
+  auto dirs = GetPackageSearchDirs();
+  std::ostringstream dirLabel;
+  for (size_t i = 0; i < dirs.size(); ++i) {
+    if (i > 0) dirLabel << " ; ";
+    dirLabel << lm::WideToUtf8(dirs[i]);
+  }
 
   std::ostringstream oss;
-  oss << "{\"packages_dir\":\"" << lm::JsonEscape(lm::WideToUtf8(pkgDir)) << "\",\"supported_apps\":[";
+  oss << "{\"packages_dir\":\"" << lm::JsonEscape(dirLabel.str()) << "\",\"supported_apps\":[";
   const auto& apps = lm::GetSupportedApps();
   for (size_t i = 0; i < apps.size(); ++i) {
     if (i > 0) oss << ",";
@@ -414,14 +549,22 @@ std::string BuildPackagesListJson() {
   }
   oss << "],\"files\":[";
 
-  WIN32_FIND_DATAW fd{};
-  HANDLE hFind = FindFirstFileW((pkgDir + L"\\*").c_str(), &fd);
+  std::set<std::string> seenLower;
   bool first = true;
-  if (hFind != INVALID_HANDLE_VALUE) {
+  for (const auto& dir : dirs) {
+    WIN32_FIND_DATAW fd{};
+    HANDLE hFind = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+    if (hFind == INVALID_HANDLE_VALUE) continue;
+    std::string dirUtf8 = lm::WideToUtf8(dir);
     do {
       if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
       std::string fname = lm::WideToUtf8(fd.cFileName);
       if (!lm::IsSafePackageFilename(fname)) continue;
+      std::string lower = fname;
+      std::transform(lower.begin(), lower.end(), lower.begin(),
+                     [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+      if (!seenLower.insert(lower).second) continue;
+
       ULARGE_INTEGER sz{};
       sz.LowPart = fd.nFileSizeLow;
       sz.HighPart = fd.nFileSizeHigh;
@@ -430,7 +573,8 @@ std::string BuildPackagesListJson() {
       first = false;
       oss << "{\"name\":\"" << lm::JsonEscape(fname)
           << "\",\"size\":" << sz.QuadPart
-          << ",\"app_id\":\"" << lm::JsonEscape(matched) << "\"}";
+          << ",\"source\":\"" << lm::JsonEscape(dirUtf8)
+          << "\",\"app_id\":\"" << lm::JsonEscape(matched) << "\"}";
     } while (FindNextFileW(hFind, &fd));
     FindClose(hFind);
   }
@@ -443,6 +587,7 @@ std::string BuildConfigJson() {
   std::ostringstream oss;
   oss << "{\"lab_name\":\"" << lm::JsonEscape(g_labName)
       << "\",\"lab_code\":\"" << lm::JsonEscape(g_labCode)
+      << "\",\"packages_dir\":\"" << lm::JsonEscape(g_packagesDir)
       << "\",\"whitelist\":\"" << lm::JsonEscape(g_whitelistCsv)
       << "\",\"wifi_lock_enabled\":" << (g_wifiLockEnabled ? "true" : "false")
       << ",\"wifi_ssid\":\"" << lm::JsonEscape(g_wifiSsid)
@@ -452,16 +597,23 @@ std::string BuildConfigJson() {
 }
 
 std::string BuildStatusJson() {
-  std::string labName, labCode, wl, wifiSsid;
+  std::string labName, labCode, wl, wifiSsid, pkgDir;
   bool wifiEnabled = true, authEnabled = false;
   {
     std::lock_guard<std::mutex> lock(g_cfgMutex);
     labName = g_labName;
     labCode = g_labCode;
     wl = g_whitelistCsv;
+    pkgDir = g_packagesDir;
     wifiEnabled = g_wifiLockEnabled;
     wifiSsid = g_wifiSsid;
     authEnabled = !g_adminPasswordHash.empty();
+  }
+  size_t batchActive = 0, batchPending = 0;
+  {
+    std::lock_guard<std::mutex> bLock(g_batchMutex);
+    batchActive = g_batchActiveStations.size();
+    batchPending = g_batchQueue.size();
   }
 
   std::ostringstream oss;
@@ -469,10 +621,13 @@ std::string BuildStatusJson() {
       << "\",\"latest_version\":\"" << lm::JsonEscape(g_latestAvailableVersion)
       << "\",\"lab_name\":\"" << lm::JsonEscape(labName)
       << "\",\"lab_code\":\"" << lm::JsonEscape(labCode)
+      << "\",\"packages_dir\":\"" << lm::JsonEscape(pkgDir)
       << "\",\"whitelist\":\"" << lm::JsonEscape(wl)
       << "\",\"wifi_lock_enabled\":" << (wifiEnabled ? "true" : "false")
       << ",\"wifi_ssid\":\"" << lm::JsonEscape(wifiSsid)
       << "\",\"auth_enabled\":" << (authEnabled ? "true" : "false")
+      << ",\"batch_active\":" << batchActive
+      << ",\"batch_pending\":" << batchPending
       << ",\"max_stations\":" << kMaxStations
       << ",\"net_locked\":" << (g_netLocked.load() ? "true" : "false")
       << ",\"teacher_bcast\":" << (g_teacherBroadcasting.load() ? "true" : "false")
@@ -485,6 +640,8 @@ std::string BuildStatusJson() {
     oss << "{\"id\":" << i
         << ",\"online\":" << (g_stations[i].online ? "true" : "false")
         << ",\"locked\":" << (g_stations[i].locked ? "true" : "false")
+        << ",\"net_locked\":" << (g_stations[i].netLocked ? "true" : "false")
+        << ",\"net_synced\":" << (g_stations[i].netSynced ? "true" : "false")
         << ",\"version\":\"" << lm::JsonEscape(g_stations[i].version) << "\""
         << ",\"ip\":\"" << lm::JsonEscape(g_stations[i].ip) << "\""
         << ",\"apps\":" << (g_stations[i].appsJson.empty() ? "[]" : g_stations[i].appsJson)
@@ -618,14 +775,25 @@ void HeartbeatThread() {
     }
     if (g_stopServer.load()) break;
 
+    bool desiredNet = g_netLocked.load();
+    std::string netCmd = BuildNetLockCommandJson();
+    std::vector<int> needNetResync;
+
     for (int i = 1; i <= kMaxStations; ++i) {
       std::lock_guard<std::mutex> lock(g_stations[i].sendMutex);
       if (g_stations[i].online && g_stations[i].sock != INVALID_SOCKET) {
         if (!WsSendFrame(g_stations[i].sock, 0x09, "hb", 2)) {
           shutdown(g_stations[i].sock, SD_BOTH);
+        } else if (!g_stations[i].netSynced || g_stations[i].netLocked != desiredNet) {
+          needNetResync.push_back(i);
         }
       }
     }
+    for (int stId : needNetResync) {
+      SendToStationText(stId, netCmd);
+    }
+
+    PumpBatchInstallQueue();
 
     {
       std::lock_guard<std::mutex> lock(g_dashMutex);
@@ -680,6 +848,7 @@ void HandleStationWebSocket(SOCKET sock, int stationId, const std::string& clien
     g_stations[stationId].id = stationId;
     g_stations[stationId].sock = sock;
     g_stations[stationId].online = true;
+    g_stations[stationId].netSynced = false;
     g_stations[stationId].ip = clientIp;
   }
 
@@ -764,6 +933,24 @@ void HandleStationWebSocket(SOCKET sock, int stationId, const std::string& clien
       std::string type = lm::JsonGetString(text, "type");
       if (type == "ping") {
         SendToStationText(stationId, "{\"type\":\"pong\"}");
+      } else if (type == "net_state") {
+        bool stNet = lm::JsonGetBool(text, "net_locked", true);
+        bool stFw = lm::JsonGetBool(text, "fw_locked", stNet);
+        bool desired = g_netLocked.load();
+        bool changed = false;
+        {
+          std::lock_guard<std::mutex> lock(g_stations[stationId].sendMutex);
+          bool synced = (stNet == desired && stFw == desired);
+          if (g_stations[stationId].netLocked != stNet || g_stations[stationId].netSynced != synced) {
+            g_stations[stationId].netLocked = stNet;
+            g_stations[stationId].netSynced = synced;
+            changed = true;
+          }
+        }
+        if (stNet != desired || stFw != desired) {
+          SendToStationText(stationId, BuildNetLockCommandJson());
+        }
+        if (changed) NotifyDashboardsText(BuildStatusJson());
       } else if (type == "hello") {
         std::string ver = lm::JsonGetString(text, "version", lm::kAppVersion);
         {
@@ -792,6 +979,7 @@ void HandleStationWebSocket(SOCKET sock, int stationId, const std::string& clien
         // Lưu nhanh từng sự kiện cài đặt {app_id, state, message}
         size_t searchPos = 0;
         bool updated = false;
+        bool finishedOne = false;
         while (true) {
           size_t objStart = text.find("{\"app_id\"", searchPos);
           if (objStart == std::string::npos) break;
@@ -806,8 +994,16 @@ void HandleStationWebSocket(SOCKET sock, int stationId, const std::string& clien
             g_stations[stationId].installState[aid] = st;
             g_stations[stationId].installMsg[aid] = msg;
             updated = true;
+            if (st == "done" || st == "error") finishedOne = true;
           }
           searchPos = objEnd + 1;
+        }
+        if (finishedOne) {
+          {
+            std::lock_guard<std::mutex> bLock(g_batchMutex);
+            g_batchActiveStations.erase(stationId);
+          }
+          PumpBatchInstallQueue();
         }
         if (updated) NotifyDashboardsText(BuildStatusJson());
       }
@@ -829,9 +1025,15 @@ void HandleStationWebSocket(SOCKET sock, int stationId, const std::string& clien
     std::lock_guard<std::mutex> lock(g_stations[stationId].sendMutex);
     if (g_stations[stationId].sock == sock) {
       g_stations[stationId].online = false;
+      g_stations[stationId].netSynced = false;
       g_stations[stationId].sock = INVALID_SOCKET;
     }
   }
+  {
+    std::lock_guard<std::mutex> bLock(g_batchMutex);
+    g_batchActiveStations.erase(stationId);
+  }
+  PumpBatchInstallQueue();
   if (g_studentPresentId.load() == stationId) {
     g_studentPresentId.store(0);
     BroadcastToAllStationsText("{\"type\":\"bcast_stop\"}");
@@ -1161,7 +1363,10 @@ void HandleClientConnection(SOCKET clientSock, std::string clientIp) {
         expectedCode = g_labCode;
       }
       std::string token = ExtractQueryParam(rawTarget, "token");
-      if (!expectedCode.empty() && token != expectedCode) {
+      if (!expectedCode.empty() && _stricmp(token.c_str(), expectedCode.c_str()) != 0) {
+        lm::AppendDiagnosticLog(L"server.log",
+                                "Rejected /ws/" + std::to_string(stId) + " from " + clientIp +
+                                " (token mismatch)");
         SendHttpResponse(clientSock, 403, "text/plain", "Invalid lab token");
         closesocket(clientSock);
         return;
@@ -1210,11 +1415,11 @@ void HandleClientConnection(SOCKET clientSock, std::string clientIp) {
     }
   } else if (path.rfind("/packages/", 0) == 0) {
     std::string fname = UrlDecode(path.substr(10));
-    if (!lm::IsSafePackageFilename(fname)) {
-      SendHttpResponse(clientSock, 400, "text/plain", "Invalid package filename");
+    std::wstring fullPath = ResolvePackageFullPath(fname);
+    if (fullPath.empty()) {
+      SendHttpResponse(clientSock, 404, "text/plain", "Package not found");
     } else {
-      StreamFileResponse(clientSock, g_dataDir + L"\\packages\\" + lm::Utf8ToWide(fname),
-                         "application/octet-stream");
+      StreamFileResponse(clientSock, fullPath, "application/octet-stream");
     }
   } else if (path == "/api/auth") {
     bool req = IsAuthEnabled();
@@ -1306,6 +1511,9 @@ void HandleClientConnection(SOCKET clientSock, std::string clientIp) {
         if (body.find("\"lab_code\"") != std::string::npos) {
           g_labCode = lm::Trim(lm::JsonGetString(body, "lab_code"));
         }
+        if (body.find("\"packages_dir\"") != std::string::npos) {
+          g_packagesDir = lm::Trim(lm::JsonGetString(body, "packages_dir"));
+        }
         std::string wl = lm::JsonGetString(body, "whitelist");
         if (!wl.empty()) g_whitelistCsv = wl;
         if (body.find("\"wifi_lock_enabled\"") != std::string::npos) {
@@ -1350,9 +1558,21 @@ void HandleClientConnection(SOCKET clientSock, std::string clientIp) {
       }
     } else if (action == "net_lock") {
       bool restrict = lm::JsonGetBool(body, "restrict", true);
-      g_netLocked.store(restrict);
-      SaveServerConfig();
-      BroadcastToAllStationsText(BuildNetLockCommandJson());
+      if (target == 0) {
+        g_netLocked.store(restrict);
+        SaveServerConfig();
+        for (int i = 1; i <= kMaxStations; ++i) {
+          std::lock_guard<std::mutex> lock(g_stations[i].sendMutex);
+          g_stations[i].netSynced = false;
+        }
+        BroadcastToAllStationsText(BuildNetLockCommandJson());
+      } else if (target >= 1 && target <= kMaxStations) {
+        {
+          std::lock_guard<std::mutex> lock(g_stations[target].sendMutex);
+          g_stations[target].netSynced = false;
+        }
+        SendToStationText(target, BuildNetLockCommandJson());
+      }
     } else if (action == "toast") {
       std::string title = lm::JsonGetString(body, "title", "THÔNG BÁO TỪ GIÁO VIÊN");
       std::string text = lm::JsonGetString(body, "text");
@@ -1400,29 +1620,36 @@ void HandleClientConnection(SOCKET clientSock, std::string clientIp) {
       std::string dbPw = lm::JsonGetString(body, "db_password");
       if (!appId.empty() && lm::FindAppSpec(appId)) {
         if (pkgFile.empty()) {
-          pkgFile = lm::FindMatchingPackageFile(g_dataDir + L"\\packages", appId);
+          pkgFile = FindMatchingPackageAcrossDirs(appId);
         }
-        std::string cmd = "{\"type\":\"install_app\",\"app_id\":\"" + lm::JsonEscape(appId) +
-                          "\",\"pkg_file\":\"" + lm::JsonEscape(pkgFile) +
-                          "\",\"db_password\":\"" + lm::JsonEscape(dbPw) + "\"}";
+        std::vector<int> targets;
         if (target == 0) {
           for (int i = 1; i <= kMaxStations; ++i) {
             std::lock_guard<std::mutex> lock(g_stations[i].sendMutex);
-            if (g_stations[i].online) {
-              g_stations[i].installState[appId] = "queued";
-              g_stations[i].installMsg[appId] = "Dang gui lenh cai dat...";
-            }
+            if (g_stations[i].online) targets.push_back(i);
           }
-          BroadcastToAllStationsText(cmd);
         } else if (target >= 1 && target <= kMaxStations) {
-          {
-            std::lock_guard<std::mutex> lock(g_stations[target].sendMutex);
-            g_stations[target].installState[appId] = "queued";
-            g_stations[target].installMsg[appId] = "Dang gui lenh cai dat...";
-          }
-          SendToStationText(target, cmd);
+          std::lock_guard<std::mutex> lock(g_stations[target].sendMutex);
+          if (g_stations[target].online) targets.push_back(target);
         }
+
+        {
+          std::lock_guard<std::mutex> bLock(g_batchMutex);
+          for (int stId : targets) {
+            {
+              std::lock_guard<std::mutex> stLock(g_stations[stId].sendMutex);
+              g_stations[stId].installState[appId] = "queued";
+              g_stations[stId].installMsg[appId] = "Dang cho luot cai dat (lo 5 may)...";
+            }
+            g_batchQueue.push_back({stId, appId, pkgFile, dbPw});
+          }
+        }
+        PumpBatchInstallQueue();
       }
+    } else if (action == "cancel_install_queue") {
+      std::lock_guard<std::mutex> bLock(g_batchMutex);
+      g_batchQueue.clear();
+      g_batchActiveStations.clear();
     } else if (action == "delete_package") {
       std::string fname = lm::Trim(lm::JsonGetString(body, "name"));
       if (lm::IsSafePackageFilename(fname)) {

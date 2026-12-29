@@ -44,12 +44,18 @@ std::string Trim(const std::string& s) {
 
 std::vector<std::string> SplitCsv(const std::string& csv) {
   std::vector<std::string> items;
-  std::stringstream ss(csv);
-  std::string item;
-  while (std::getline(ss, item, ',')) {
-    std::string t = Trim(item);
-    if (!t.empty()) items.push_back(t);
+  std::string cur;
+  for (char c : csv) {
+    if (c == ',' || c == ';' || c == '\n' || c == '\r') {
+      std::string t = Trim(cur);
+      if (!t.empty()) items.push_back(t);
+      cur.clear();
+    } else {
+      cur.push_back(c);
+    }
   }
+  std::string t = Trim(cur);
+  if (!t.empty()) items.push_back(t);
   return items;
 }
 

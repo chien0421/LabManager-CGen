@@ -163,6 +163,47 @@ bool FindSystemPythonInProgramFiles(std::string& outVer) {
   return false;
 }
 
+bool FindGlobExeInProgramFiles(const wchar_t* dirPattern, const wchar_t* relExe,
+                               std::string& outFolderName) {
+  WIN32_FIND_DATAW fd{};
+  HANDLE hFind = FindFirstFileW(dirPattern, &fd);
+  if (hFind == INVALID_HANDLE_VALUE) return false;
+  std::wstring patternStr(dirPattern);
+  size_t slash = patternStr.find_last_of(L'\\');
+  std::wstring parentDir = (slash != std::wstring::npos) ? patternStr.substr(0, slash + 1) : L"";
+  do {
+    if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+    std::wstring candidate = parentDir + fd.cFileName + L"\\" + relExe;
+    if (FileExists(candidate)) {
+      outFolderName = WideToUtf8(fd.cFileName);
+      FindClose(hFind);
+      return true;
+    }
+  } while (FindNextFileW(hFind, &fd));
+  FindClose(hFind);
+  return false;
+}
+
+bool FindGimpInProgramFiles(std::string& outVer) {
+  WIN32_FIND_DATAW fd{};
+  HANDLE hFind = FindFirstFileW(L"C:\\Program Files\\GIMP*", &fd);
+  if (hFind == INVALID_HANDLE_VALUE) return false;
+  do {
+    if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+    std::wstring binPattern = std::wstring(L"C:\\Program Files\\") + fd.cFileName + L"\\bin\\gimp*.exe";
+    WIN32_FIND_DATAW efd{};
+    HANDLE hExe = FindFirstFileW(binPattern.c_str(), &efd);
+    if (hExe != INVALID_HANDLE_VALUE) {
+      FindClose(hExe);
+      outVer = WideToUtf8(fd.cFileName);
+      FindClose(hFind);
+      return true;
+    }
+  } while (FindNextFileW(hFind, &fd));
+  FindClose(hFind);
+  return false;
+}
+
 }  // namespace
 
 const std::vector<AppSpec>& GetSupportedApps() {
@@ -236,6 +277,38 @@ std::vector<AppInfo> ScanInstalledApps() {
         detail = perUserPyPath;
       } else if (hasPerUserPy && foundSys) {
         detail += " (co them ban per-user)";
+      }
+    } else if (spec.id == "mariadb" && !foundSys) {
+      std::string folder;
+      if (FindGlobExeInProgramFiles(L"C:\\Program Files\\MariaDB*", L"bin\\mariadbd.exe", folder) ||
+          FindGlobExeInProgramFiles(L"C:\\Program Files\\MariaDB*", L"bin\\mysqld.exe", folder)) {
+        foundSys = true;
+        sysVer = folder;
+        detail = "C:\\Program Files\\" + folder;
+      }
+    } else if (spec.id == "heidisql" && !foundSys) {
+      std::string folder;
+      if (FileExists(L"C:\\Program Files\\HeidiSQL\\heidisql.exe")) {
+        foundSys = true;
+        sysVer = "AllUsers";
+        detail = "C:\\Program Files\\HeidiSQL\\heidisql.exe";
+      } else if (FindGlobExeInProgramFiles(L"C:\\Program Files\\MariaDB*", L"bin\\heidisql.exe", folder)) {
+        foundSys = true;
+        sysVer = "MariaDB";
+        detail = "C:\\Program Files\\" + folder + "\\bin\\heidisql.exe";
+      }
+    } else if (spec.id == "inkscape" && !foundSys) {
+      if (FileExists(L"C:\\Program Files\\Inkscape\\bin\\inkscape.exe")) {
+        foundSys = true;
+        sysVer = "AllUsers";
+        detail = "C:\\Program Files\\Inkscape\\bin\\inkscape.exe";
+      }
+    } else if (spec.id == "gimp" && !foundSys) {
+      std::string folder;
+      if (FindGimpInProgramFiles(folder)) {
+        foundSys = true;
+        sysVer = folder;
+        detail = "C:\\Program Files\\" + folder;
       }
     }
 

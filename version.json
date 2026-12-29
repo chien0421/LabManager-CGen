@@ -1,5 +1,5 @@
 {
   "app": "LabManager",
-  "version": "1.3.0",
-  "release_notes": "Them xac thuc mat khau Web Dashboard, tu dong nhan dien subnet LAN thay cho hardcode, cau hinh dong khoa Wi-Fi SSID tu giao dien web, tich hop kho bo cai offline LAN (packages/) + kiem ke va cai dat tu dong im lang (All Users) cho Python, MariaDB, HeidiSQL, Inkscape, GIMP, Thonny"
+  "version": "1.4.0",
+  "release_notes": "Toi uu ket noi Cold Boot (bo rao can Ma phong cho phong don S420, mo mDNS/LLMNR & cong 8000 cho Service), dong bo trang thai Net 2 chieu chong khoa/mo hut + hien thi badge Net tung may, them nut Tat/Restart tung may le, chan PrtSc/Snipping Tool khi khoa man hinh, khoa chat Microsoft Store/Wallpaper/Cursor/Themes cho rieng HocSinh, siet bao mat Named Pipe, doc truc tiep bo cai tu D:\\LabApps & cai theo lo toi da 5 may/dot tren Wi-Fi NSHM-STAFF"
 }
