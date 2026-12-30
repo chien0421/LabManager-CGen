@@ -989,6 +989,48 @@ bool IsAuthorizedPipeClient(HANDLE hPipe) {
   return ok;
 }
 
+// Chấm dứt ngay các tiến trình bị cấm (Microsoft Store, Snipping Tool, Lively Wallpaper) trong phiên HocSinh
+void TerminateForbiddenAppsInHocSinhSession(DWORD sessionId) {
+  LPWSTR userNameBuf = nullptr;
+  DWORD userNameBytes = 0;
+  if (!WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, sessionId, WTSUserName,
+                                   &userNameBuf, &userNameBytes) || !userNameBuf) {
+    return;
+  }
+  bool isHocSinh = (_wcsicmp(userNameBuf, L"HocSinh") == 0);
+  WTSFreeMemory(userNameBuf);
+  if (!isHocSinh) return;
+
+  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snap == INVALID_HANDLE_VALUE) return;
+
+  PROCESSENTRY32W pe{};
+  pe.dwSize = sizeof(pe);
+  if (Process32FirstW(snap, &pe)) {
+    do {
+      if (_wcsicmp(pe.szExeFile, L"WinStore.App.exe") == 0 ||
+          _wcsicmp(pe.szExeFile, L"Microsoft.StorePurchaseApp.exe") == 0 ||
+          _wcsicmp(pe.szExeFile, L"SnippingTool.exe") == 0 ||
+          _wcsicmp(pe.szExeFile, L"ScreenClippingHost.exe") == 0 ||
+          _wcsicmp(pe.szExeFile, L"ScreenSketch.exe") == 0 ||
+          _wcsicmp(pe.szExeFile, L"Lively.exe") == 0) {
+        DWORD procSession = 0;
+        if (ProcessIdToSessionId(pe.th32ProcessID, &procSession) && procSession == sessionId) {
+          HANDLE hProc = OpenProcess(PROCESS_TERMINATE, FALSE, pe.th32ProcessID);
+          if (hProc) {
+            TerminateProcess(hProc, 0);
+            CloseHandle(hProc);
+            lm::AppendDiagnosticLog(L"service.log",
+                                    "Terminated forbidden app in HocSinh session: " +
+                                    lm::WideToUtf8(pe.szExeFile));
+          }
+        }
+      }
+    } while (Process32NextW(snap, &pe));
+  }
+  CloseHandle(snap);
+}
+
 // Kiểm tra tiến trình lab_agent.exe có đang chạy trong phiên người dùng nào không
 bool IsAgentRunningInSession(DWORD sessionId) {
   HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -1361,6 +1403,7 @@ void WatchdogLoop() {
       DWORD activeSession = WTSGetActiveConsoleSessionId();
       if (activeSession != 0xFFFFFFFF && activeSession != 0) {
         ApplyHocSinhExplorerPolicies(activeSession, wifiLockOn, refreshHsPol);
+        TerminateForbiddenAppsInHocSinhSession(activeSession);
         if (!IsAgentRunningInSession(activeSession)) {
           LaunchAgentInUserSession(activeSession);
         }

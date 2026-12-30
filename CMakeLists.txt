@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(LabManager VERSION 1.4.0 LANGUAGES CXX)
+project(LabManager VERSION 1.5.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -31,6 +31,7 @@ target_link_libraries(lab_service PRIVATE lm_common wininet winhttp wtsapi32 use
 add_executable(lab_agent WIN32
   agent/lab_agent.cpp
   agent/lock_overlay.cpp
+  agent/remote_input.cpp
   agent/screen_stream.cpp
   agent/popup_toast.cpp
 )

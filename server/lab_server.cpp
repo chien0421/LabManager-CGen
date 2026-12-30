@@ -99,6 +99,7 @@ std::atomic<bool> g_netLocked{true};
 std::atomic<bool> g_teacherBroadcasting{false};
 std::atomic<int> g_studentPresentId{0};
 std::atomic<int> g_zoomedStationId{0};
+std::atomic<int> g_remoteControlStationId{0};
 std::atomic<int> g_streamHeight{900};
 
 std::string g_latestAvailableVersion = lm::kAppVersion;
@@ -632,6 +633,7 @@ std::string BuildStatusJson() {
       << ",\"net_locked\":" << (g_netLocked.load() ? "true" : "false")
       << ",\"teacher_bcast\":" << (g_teacherBroadcasting.load() ? "true" : "false")
       << ",\"student_present\":" << g_studentPresentId.load()
+      << ",\"remote_control\":" << g_remoteControlStationId.load()
       << ",\"height\":" << g_streamHeight.load() << ",\"stations\":[";
 
   for (int i = 1; i <= kMaxStations; ++i) {
@@ -862,6 +864,9 @@ void HandleStationWebSocket(SOCKET sock, int stationId, const std::string& clien
   if (g_zoomedStationId.load() == stationId) {
     SendToStationText(stationId, "{\"type\":\"zoom\",\"active\":true}");
   }
+  if (g_remoteControlStationId.load() == stationId) {
+    SendToStationText(stationId, "{\"type\":\"remote_mode\",\"active\":true}");
+  }
   if (g_teacherBroadcasting.load() ||
       (g_studentPresentId.load() > 0 && g_studentPresentId.load() != stationId)) {
     SendToStationText(stationId, "{\"type\":\"bcast_start\"}");
@@ -1038,12 +1043,16 @@ void HandleStationWebSocket(SOCKET sock, int stationId, const std::string& clien
     g_studentPresentId.store(0);
     BroadcastToAllStationsText("{\"type\":\"bcast_stop\"}");
   }
+  if (g_remoteControlStationId.load() == stationId) {
+    g_remoteControlStationId.store(0);
+  }
   closesocket(sock);
   NotifyDashboardsText(BuildStatusJson());
 }
 
 void HandleDashboardWebSocket(SOCKET sock) {
   ConfigureSocketDefaults(sock, 25000, 2000);
+  int ownedRemoteStation = 0;
 
   {
     std::lock_guard<std::mutex> lock(g_dashMutex);
@@ -1071,9 +1080,13 @@ void HandleDashboardWebSocket(SOCKET sock) {
     }
   }
 
+  std::vector<uint8_t> msgAccum;
+  uint8_t msgOpcode = 0;
+
   while (!g_stopServer.load()) {
     uint8_t hdr[2] = {};
     if (!RecvAll(sock, hdr, 2)) break;
+    bool fin = (hdr[0] & 0x80) != 0;
     uint8_t opcode = hdr[0] & 0x0F;
     bool masked = (hdr[1] & 0x80) != 0;
     uint64_t len = hdr[1] & 0x7F;
@@ -1100,7 +1113,55 @@ void HandleDashboardWebSocket(SOCKET sock) {
     if (opcode == 0x09) {
       std::lock_guard<std::mutex> lock(g_dashMutex);
       WsSendFrame(sock, 0x0A, payload.data(), payload.size());
+      continue;
     }
+    if (opcode == 0x0A) continue;
+
+    if (opcode == 0x01 || opcode == 0x02) {
+      msgOpcode = opcode;
+      msgAccum = std::move(payload);
+    } else if (opcode == 0x00) {
+      if (msgAccum.size() + payload.size() > 2 * 1024 * 1024) break;
+      msgAccum.insert(msgAccum.end(), payload.begin(), payload.end());
+    } else {
+      continue;
+    }
+
+    if (!fin) continue;
+
+    if (msgOpcode == 0x01) {
+      std::string text(reinterpret_cast<const char*>(msgAccum.data()), msgAccum.size());
+      msgAccum.clear();
+      std::string type = lm::JsonGetString(text, "type");
+      if (type == "remote_toggle") {
+        int target = lm::JsonGetInt(text, "target", 0);
+        bool active = lm::JsonGetBool(text, "active", false);
+        int nextId = (active && target >= 1 && target <= kMaxStations) ? target : 0;
+        int prevId = g_remoteControlStationId.exchange(nextId);
+        if (prevId > 0 && prevId != nextId) {
+          SendToStationText(prevId, "{\"type\":\"remote_mode\",\"active\":false}");
+        }
+        if (nextId > 0) {
+          SendToStationText(nextId, "{\"type\":\"remote_mode\",\"active\":true}");
+        }
+        ownedRemoteStation = nextId;
+        NotifyDashboardsText(BuildStatusJson());
+      } else if (type == "remote_input") {
+        int target = lm::JsonGetInt(text, "target", 0);
+        if (target >= 1 && target <= kMaxStations &&
+            g_remoteControlStationId.load() == target) {
+          SendToStationText(target, text);
+        }
+      }
+    } else {
+      msgAccum.clear();
+    }
+  }
+
+  if (ownedRemoteStation > 0 && g_remoteControlStationId.load() == ownedRemoteStation) {
+    g_remoteControlStationId.store(0);
+    SendToStationText(ownedRemoteStation, "{\"type\":\"remote_mode\",\"active\":false}");
+    NotifyDashboardsText(BuildStatusJson());
   }
 
   {
@@ -1584,6 +1645,11 @@ void HandleClientConnection(SOCKET clientSock, std::string clientIp) {
       int prev = g_zoomedStationId.exchange(target);
       if (prev > 0 && prev != target) SendToStationText(prev, "{\"type\":\"zoom\",\"active\":false}");
       if (target > 0) SendToStationText(target, "{\"type\":\"zoom\",\"active\":true}");
+      int prevRem = g_remoteControlStationId.load();
+      if (prevRem > 0 && prevRem != target) {
+        g_remoteControlStationId.store(0);
+        SendToStationText(prevRem, "{\"type\":\"remote_mode\",\"active\":false}");
+      }
     } else if (action == "bcast_teacher_start") {
       int prevSt = g_studentPresentId.exchange(0);
       if (prevSt > 0) SendToStationText(prevSt, "{\"type\":\"present_stop\"}");

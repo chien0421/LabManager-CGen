@@ -1,4 +1,4 @@
-# LabManager-CGen — Hệ thống Quản lý Phòng Máy Thực Hành (v1.4.0)
+# LabManager-CGen — Hệ thống Quản lý Phòng Máy Thực Hành (v1.5.0)
 
 Hệ thống giám sát, điều khiển, bảo vệ và triển khai phần mềm cho phòng máy thực hành (hỗ trợ tối đa **64 máy**) viết thuần **C++17 Native** (`/MT`, Win32 API / Winsock2 / WinHTTP / GDI+):
 
@@ -9,7 +9,7 @@ Hệ thống giám sát, điều khiển, bảo vệ và triển khai phần m�
 
 ---
 
-## Tính năng chính (v1.4.0)
+## Tính năng chính (v1.5.0)
 
 ### 1. Giám sát & Trình chiếu màn hình
 - **Xem trực tiếp toàn phòng**: Lưới màn hình thu nhỏ (`320×180`, JPEG) tối ưu băng thông bằng loại bỏ khung hình trùng lặp (FNV-1a); lưu sẵn ảnh gần nhất để hiển thị ngay khi mở lại giao diện web.
@@ -17,7 +17,12 @@ Hệ thống giám sát, điều khiển, bảo vệ và triển khai phần m�
 - **Trình chiếu màn hình toàn lớp**: Chiếu màn hình **Giáo viên** hoặc **một máy học sinh mẫu** lên toàn màn hình các máy còn lại (hiển thị con trỏ chuột thật, giữ nguyên tỷ lệ khung hình, hỗ trợ High-DPI Per-Monitor v2).
 - **Tùy chọn độ phân giải**: `720p` (1280×720), `900p` (1600×900), `1080p` (1920×1080) đồng bộ tức thì cho toàn lớp.
 
-### 2. Điều khiển máy học sinh từ xa
+### 2. Điều khiển máy học sinh từ xa & Hỗ trợ chữa bài lập trình
+- **Điều khiển chuột & bàn phím từ xa (Remote Control)**: Bật nút **`🖱 Bật điều khiển`** ngay trong cửa sổ Phóng to (Zoom) (hỗ trợ phóng toàn màn hình `⛶`):
+  - Tự nâng tốc độ khung hình lên **~25 FPS** (`40ms`/khung) khi đang điều khiển.
+  - Hỗ trợ đầy đủ chuột trái/phải/giữa, nhấp đúp, kéo bôi đen chọn code và cuộn con lăn (`wheel`) với tọa độ chuẩn hóa Virtual Screen (`0..65535`).
+  - Hỗ trợ gõ tiếng Việt, mọi ký tự lập trình (`{} [] () ; : _ = + - * / < > " ' \ |`) qua `KEYEVENTF_UNICODE` và phím tắt lập trình (`Ctrl+C/V/S/Z/X/A`, `F1–F12`, `Tab`, phím mũi tên) không bị dính phím bổ trợ.
+  - Nút **`📋 Dán code`** gửi nhanh đoạn code Python/SQL từ máy Giáo viên sang Clipboard (hoặc dán thẳng `Ctrl+V`) vào máy học sinh.
 - **Khóa / Mở màn hình**: Từng máy hoặc toàn bộ phòng; phủ toàn màn hình kèm số máy và lý do, chặn tổ hợp phím `Win`, `Alt+Tab`, `Alt+F4`, `Ctrl+Esc`, `Alt+Esc`, **`PrtSc` (`VK_SNAPSHOT`)**, `Win+Shift+S`, tự giữ cửa sổ khóa ở lớp trên cùng và đóng ngay `SnippingTool.exe`/`ScreenClippingHost.exe` nếu xuất hiện.
 - **Tự động khóa khi mất kết nối**: Tài khoản thường (`HocSinh`) sẽ tự động khóa màn hình nếu mất kết nối máy Giáo viên quá **15 giây** (sau 20 giây ân hạn lúc khởi động) và tự mở lại ngay khi kết nối lại. Tài khoản `Administrators` được miễn để bảo trì.
 - **Gửi thông báo nổi (Toast)**: Nhắc nhở riêng từng máy hoặc gửi toàn lớp.
@@ -136,9 +141,8 @@ reg delete "HKLM\SYSTEM\CurrentControlSet\Services\iphlpsvc\Parameters\ProxyMgr"
 
 ---
 
-## Giới hạn hiện tại (chưa triển khai trong v1.4.0)
-- Chưa có điều khiển chuột/bàn phím từ xa (Remote Control).
-- Chưa có phát đề / thu bài tập qua LAN.
+## Giới hạn hiện tại (chưa triển khai trong v1.5.0)
+- Chưa có phát đề / thu bài tập tự động qua LAN.
 - Chưa có quản lý danh sách tiến trình hoặc khóa/mở USB lưu trữ động từ giao diện web.
 - Chưa nâng cấp chụp màn hình sang DXGI Desktop Duplication (hiện dùng GDI `BitBlt` + GDI+).
 - OTA hiện chỉ áp dụng cho `lab_agent.exe` (chưa áp dụng cho `lab_service.exe` / `lab_server.exe`).

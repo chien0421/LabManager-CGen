@@ -24,7 +24,7 @@ function Write-LabLog {
   }
 }
 
-Write-LabLog "=== Bat dau cau hinh may Hoc Sinh LabManager-CGen v1.4.0 ==="
+Write-LabLog "=== Bat dau cau hinh may Hoc Sinh LabManager-CGen v1.5.0 ==="
 
 # 0. Don sach cac tien trinh / dich vu LabManager ban cu (Python/NSSM/VBS) & go khoa Proxy cu
 @("LabManagerService", "LabManagerAgent", "LabManagerClient", "LabClient") | ForEach-Object {
@@ -347,6 +347,21 @@ if (-not [string]::IsNullOrWhiteSpace($hsSid)) {
     Start-Sleep -Milliseconds 300
     reg.exe unload "HKU\LabManagerHocSinhTemp" | Out-Null
   }
+
+  # Go bo Microsoft Store & cac app Wallpaper/Cursor da cai rieng cho tai khoan HocSinh (hieu luc ca tren Windows 11 Home/Pro)
+  Write-LabLog "Go bo Microsoft Store & app Wallpaper/Cursor khoi tai khoan HocSinh..."
+  Get-AppxPackage -AllUsers *WindowsStore* | ForEach-Object {
+    Remove-AppxPackage -Package $_.PackageFullName -User $hsSid -ErrorAction SilentlyContinue
+  }
+  Get-AppxPackage -AllUsers *StorePurchaseApp* | ForEach-Object {
+    Remove-AppxPackage -Package $_.PackageFullName -User $hsSid -ErrorAction SilentlyContinue
+  }
+  Get-AppxPackage -AllUsers | Where-Object {
+    $_.Name -match "Wallpaper|Lively|Cursor" -and $_.Name -notmatch "^Microsoft\.(Windows|UI)"
+  } | ForEach-Object {
+    Write-LabLog "Go bo app rac khoi HocSinh: $($_.Name)"
+    Remove-AppxPackage -Package $_.PackageFullName -User $hsSid -ErrorAction SilentlyContinue
+  }
 }
 
 # 7. Tao thu muc luu bai thuc hanh chung (uu tien o D:, du phong o C:) va cap quyen ghi cho Users
@@ -401,4 +416,4 @@ if ($ResetAdminProfile -and $adminAccount) {
   New-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce" -Name "ResetAdminProfileOnce" -Value "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$resetScriptPath`"" -PropertyType String -Force | Out-Null
 }
 
-Write-LabLog "=== Hoan tat cau hinh may Hoc Sinh LabManager-CGen v1.4.0 ==="
+Write-LabLog "=== Hoan tat cau hinh may Hoc Sinh LabManager-CGen v1.5.0 ==="

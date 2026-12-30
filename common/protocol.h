@@ -7,7 +7,7 @@
 
 namespace lm {
 
-constexpr char kAppVersion[] = "1.4.0";
+constexpr char kAppVersion[] = "1.5.0";
 constexpr uint16_t kDefaultServerPort = 8000;
 constexpr uint16_t kDiscoveryPort = 8888;
 constexpr uint16_t kDefaultPacPort = 18080;

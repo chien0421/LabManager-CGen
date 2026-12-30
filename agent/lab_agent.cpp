@@ -23,6 +23,7 @@
 
 #include "agent/lock_overlay.h"
 #include "agent/popup_toast.h"
+#include "agent/remote_input.h"
 #include "agent/screen_stream.h"
 #include "common/app_catalog.h"
 #include "common/net_discovery.h"
@@ -58,6 +59,7 @@ uint16_t g_resolvedServerPort = 8000;
 std::atomic<bool> g_stop{false};
 std::atomic<bool> g_wsConnected{false};
 std::atomic<bool> g_isZoomed{false};
+std::atomic<bool> g_isRemoteControlled{false};
 std::atomic<bool> g_isPresentSource{false};
 std::atomic<int> g_streamHeight{900};
 std::atomic<uint64_t> g_lastFrameHash{0};
@@ -387,8 +389,22 @@ void HandleServerTextCommand(const std::string& msg) {
                  "\",\"state\":\"error\",\"message\":\"Khong gui duoc lenh toi lab_service\"}]}");
     }
   } else if (type == "zoom") {
-    g_isZoomed.store(lm::JsonGetBool(msg, "active", false));
+    bool active = lm::JsonGetBool(msg, "active", false);
+    g_isZoomed.store(active);
+    if (!active) {
+      g_isRemoteControlled.store(false);
+      lm::ReleaseRemoteModifierKeys();
+    }
     g_lastFrameHash.store(0);
+  } else if (type == "remote_mode") {
+    bool active = lm::JsonGetBool(msg, "active", false);
+    g_isRemoteControlled.store(active);
+    if (!active) lm::ReleaseRemoteModifierKeys();
+    g_lastFrameHash.store(0);
+  } else if (type == "remote_input") {
+    if (!g_teacherLocked.load() && !g_disconnectLocked.load()) {
+      lm::HandleRemoteInputJson(msg);
+    }
   } else if (type == "bcast_start") {
     PostUiCommand(new UiCommand{UiCommandType::kBcastStart, L"", L""});
   } else if (type == "bcast_stop") {
@@ -459,6 +475,19 @@ void ScreenCaptureLoop() {
         WsSendBinary(frame);
         std::this_thread::sleep_for(std::chrono::milliseconds(33));
         continue;
+      } else if (g_isZoomed.load() && g_isRemoteControlled.load()) {
+        int rq = (h == 1080) ? 72 : (h == 720 ? 64 : 68);
+        auto frame = lm::CaptureScreenJpeg(w, h, rq);
+        if (!frame.empty()) {
+          uint64_t hash = ComputeFnv1a64(frame);
+          if (hash != g_lastFrameHash.load() || ++zoomSkipCount >= 25) {
+            g_lastFrameHash.store(hash);
+            zoomSkipCount = 0;
+            WsSendBinary(frame);
+          }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        continue;
       } else if (g_isZoomed.load()) {
         auto frame = lm::CaptureScreenJpeg(w, h, q);
         if (!frame.empty()) {
@@ -487,7 +516,8 @@ void ScreenCaptureLoop() {
       zoomSkipCount = 0;
     }
 
-    for (int i = 0; i < 12 && !g_stop.load() && !g_isPresentSource.load() && !g_isZoomed.load(); ++i) {
+    for (int i = 0; i < 12 && !g_stop.load() && !g_isPresentSource.load() &&
+                    !g_isZoomed.load() && !g_isRemoteControlled.load(); ++i) {
       std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
   }
@@ -528,7 +558,7 @@ void NetworkLoop() {
       continue;
     }
 
-    HINTERNET hSession = WinHttpOpen(L"LabManager-Agent/1.4",
+    HINTERNET hSession = WinHttpOpen(L"LabManager-Agent/1.5",
                                      WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0);
     if (!hSession) {
       Sleep(1000);
@@ -704,6 +734,8 @@ void NetworkLoop() {
 
           g_disconnectedSinceMs.store(NowSteadyMs());
           g_isZoomed.store(false);
+          g_isRemoteControlled.store(false);
+          lm::ReleaseRemoteModifierKeys();
           g_isPresentSource.store(false);
           PostUiCommand(new UiCommand{UiCommandType::kBcastStop, L"", L""});
 

@@ -1,5 +1,5 @@
 {
   "app": "LabManager",
-  "version": "1.4.0",
-  "release_notes": "Toi uu ket noi Cold Boot (bo rao can Ma phong cho phong don S420, mo mDNS/LLMNR & cong 8000 cho Service), dong bo trang thai Net 2 chieu chong khoa/mo hut + hien thi badge Net tung may, them nut Tat/Restart tung may le, chan PrtSc/Snipping Tool khi khoa man hinh, khoa chat Microsoft Store/Wallpaper/Cursor/Themes cho rieng HocSinh, siet bao mat Named Pipe, doc truc tiep bo cai tu D:\\LabApps & cai theo lo toi da 5 may/dot tren Wi-Fi NSHM-STAFF"
+  "version": "1.5.0",
+  "release_notes": "Them tinh nang Dieu khien may hoc sinh tu xa (Remote Control) ngay trong cua so Zoom: tang muot 25 FPS, chuot trai/phai/keo chon/cuon trang, ban phim Unicode tieng Viet & phim tat lap trinh (Ctrl+C/V/S/Z/F5/Tab), nut Dan code/Clipboard nhanh, che do Toan man hinh Zoom; go bo Microsoft Store & chan app Wallpaper/Cursor/SnippingTool tren moi ban Windows 11"
 }

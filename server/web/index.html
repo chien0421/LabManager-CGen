@@ -151,8 +151,13 @@
 
     .modal { position: fixed; inset: 0; background: rgba(2, 6, 23, 0.92); display: none; flex-direction: column; z-index: 50; }
     .modal-bar { display: flex; justify-content: space-between; align-items: center; padding: 10px 20px; background: #0f172a; border-bottom: 1px solid #1e293b; }
-    .modal-body { flex: 1; display: flex; align-items: center; justify-content: center; padding: 12px; }
-    .modal-body img { max-width: 100%; max-height: 86vh; border: 1px solid #334155; border-radius: 6px; }
+    .modal-body { flex: 1; display: flex; align-items: center; justify-content: center; padding: 12px; overflow: hidden; }
+    .modal-body img { max-width: 100%; max-height: 86vh; border: 1px solid #334155; border-radius: 6px; user-select: none; -webkit-user-drag: none; }
+    .modal-body img.remote-active { border: 2px solid #38bdf8; box-shadow: 0 0 18px rgba(56, 189, 248, 0.35); cursor: crosshair; }
+    .remote-hint-bar {
+      display: none; background: rgba(2, 132, 199, 0.2); border-bottom: 1px solid rgba(56, 189, 248, 0.45);
+      color: #bae6fd; font-size: 12px; padding: 5px 18px; text-align: center;
+    }
 
     .cfg-card {
       background: #0f172a; border: 1px solid #334155; border-radius: 12px; padding: 20px;
@@ -234,7 +239,7 @@
     <button class="btn btn-slate" onclick="openConfigModal()">⚙ Cài đặt phòng & Net</button>
     <button class="btn btn-slate" onclick="syncOta()">🚀 Cập nhật OTA</button>
     <button id="btnLogout" class="btn btn-red" style="display:none;" onclick="doLogout()">🚪 Đăng xuất</button>
-    <div style="text-align:center;font-size:10.5px;color:#64748b;margin-top:2px;" id="verLabel">LabManager-CGen v1.4.0</div>
+    <div style="text-align:center;font-size:10.5px;color:#64748b;margin-top:2px;" id="verLabel">LabManager-CGen v1.5.0</div>
   </aside>
 
   <div class="main-wrap">
@@ -254,6 +259,9 @@
     <div class="modal-bar">
       <strong id="zoomTitle">MÁY 01</strong>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button id="btnRemoteCtrl" class="btn btn-blue" style="width:auto;" onclick="toggleRemoteControl()">🖱 Bật điều khiển</button>
+        <button class="btn btn-slate" style="width:auto;" onclick="openPasteCodeModal()">📋 Dán code</button>
+        <button class="btn btn-slate" style="width:auto;" onclick="toggleZoomFullscreen()">⛶ Toàn màn hình</button>
         <button class="btn btn-purple" style="width:auto;" onclick="presentStudent(currentZoomId)">📡 Chiếu mẫu</button>
         <button class="btn btn-amber" style="width:auto;" onclick="sendCmd('lock', currentZoomId)">🔒 Khóa</button>
         <button class="btn btn-green" style="width:auto;" onclick="sendCmd('unlock', currentZoomId)">🔓 Mở</button>
@@ -263,8 +271,33 @@
         <button class="btn btn-slate" style="width:auto;" onclick="closeZoom()">Đóng (ESC)</button>
       </div>
     </div>
+    <div class="remote-hint-bar" id="remoteHintBar">
+      🖱 <b>ĐANG ĐIỀU KHIỂN TỪ XA (~25 FPS)</b> — Rê chuột, click trái/phải, kéo chọn code, cuộn trang &amp; gõ phím trực tiếp trên ảnh màn hình. Nhấn <b>Ctrl + Shift + Esc</b> hoặc bấm nút trên để tắt.
+    </div>
     <div class="modal-body">
-      <img id="zoomImg" alt="Zoom screen" />
+      <img id="zoomImg" alt="Zoom screen" draggable="false" />
+      <input id="remoteImeInput" type="text" autocomplete="off" style="position:fixed;left:-9999px;top:-9999px;opacity:0;width:1px;height:1px;" />
+    </div>
+  </div>
+
+  <div class="modal" id="pasteModal" style="z-index:80;">
+    <div class="modal-body">
+      <div class="cfg-card" style="width:min(620px,94vw);">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong style="font-size:15px;">📋 Gửi đoạn code / văn bản sang Máy học sinh</strong>
+          <button class="btn btn-slate" style="width:auto;padding:4px 10px;" onclick="closePasteCodeModal()">✕</button>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <span style="font-size:12px;color:#94a3b8;">Dán đoạn code Python, SQL, HTML... cần gửi vào đây:</span>
+          <button class="desk-ctrl-btn" style="padding:4px 8px;font-size:11px;" onclick="readTeacherClipboard()">📥 Lấy từ Clipboard máy GV</button>
+        </div>
+        <textarea id="pasteCodeText" rows="10" style="font-family:Consolas,'Courier New',monospace;font-size:12.5px;" placeholder="Dán code mẫu tại đây..."></textarea>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button class="btn btn-slate" style="width:auto;" onclick="closePasteCodeModal()">Hủy</button>
+          <button class="btn btn-blue" style="width:auto;" onclick="sendRemotePaste(false)">📋 Chỉ chép vào Clipboard HS</button>
+          <button class="btn btn-green" style="width:auto;" onclick="sendRemotePaste(true)">⚡ Dán thẳng vào vị trí con trỏ (Ctrl+V)</button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -424,6 +457,11 @@
     let studentPresent = 0;
     let maxStations = 64;
     let currentZoomId = 0;
+    let remoteCtrlActive = false;
+    let remoteMouseDown = false;
+    let lastRemoteMoveTs = 0;
+    let lastRemoteNx = -1;
+    let lastRemoteNy = -1;
     let lastStatus = null;
     let dragPayload = null;
 
@@ -732,6 +770,7 @@
     function openZoom(id) {
       if (editMode) return;
       currentZoomId = id;
+      setRemoteControlUi(false);
       const stu = getStudentAtStation(id);
       document.getElementById('zoomTitle').textContent =
         `MÁY ${String(id).padStart(2, '0')}` + (stu ? ` — ${stu.name}` : '');
@@ -742,10 +781,189 @@
     }
 
     function closeZoom() {
+      if (remoteCtrlActive) toggleRemoteControl(false);
+      if (document.fullscreenElement) {
+        document.exitFullscreen().catch(() => {});
+      }
       if (currentZoomId > 0) sendCmd('zoom', 0);
       currentZoomId = 0;
       document.getElementById('zoomModal').style.display = 'none';
     }
+
+    function toggleZoomFullscreen() {
+      const el = document.getElementById('zoomModal');
+      if (document.fullscreenElement) {
+        document.exitFullscreen().catch(() => {});
+      } else if (el && el.requestFullscreen) {
+        el.requestFullscreen().catch(() => {});
+      }
+    }
+
+    function sendWsJson(obj) {
+      if (wsConn && wsConn.readyState === WebSocket.OPEN) {
+        wsConn.send(JSON.stringify(obj));
+        return true;
+      }
+      return false;
+    }
+
+    function setRemoteControlUi(active) {
+      remoteCtrlActive = !!active;
+      const btn = document.getElementById('btnRemoteCtrl');
+      const img = document.getElementById('zoomImg');
+      const hint = document.getElementById('remoteHintBar');
+      if (btn) {
+        btn.textContent = remoteCtrlActive ? '⏹ Tắt điều khiển' : '🖱 Bật điều khiển';
+        btn.className = remoteCtrlActive ? 'btn btn-red' : 'btn btn-blue';
+      }
+      if (img) img.classList.toggle('remote-active', remoteCtrlActive);
+      if (hint) hint.style.display = remoteCtrlActive ? 'block' : 'none';
+      if (remoteCtrlActive) {
+        const ime = document.getElementById('remoteImeInput');
+        if (ime) { ime.value = ''; ime.focus(); }
+      }
+    }
+
+    function toggleRemoteControl(forceState) {
+      if (currentZoomId <= 0) return;
+      const next = (typeof forceState === 'boolean') ? forceState : !remoteCtrlActive;
+      setRemoteControlUi(next);
+      sendWsJson({ type: 'remote_toggle', target: currentZoomId, active: next });
+    }
+
+    function openPasteCodeModal() {
+      if (currentZoomId <= 0) return;
+      document.getElementById('pasteModal').style.display = 'flex';
+      document.getElementById('pasteCodeText').focus();
+    }
+
+    function closePasteCodeModal() {
+      document.getElementById('pasteModal').style.display = 'none';
+      if (remoteCtrlActive) {
+        const ime = document.getElementById('remoteImeInput');
+        if (ime) ime.focus();
+      }
+    }
+
+    async function readTeacherClipboard() {
+      try {
+        const txt = await navigator.clipboard.readText();
+        if (txt) document.getElementById('pasteCodeText').value = txt;
+      } catch (e) {
+        alert('Trình duyệt không cho phép đọc Clipboard tự động — bạn hãy bấm Ctrl+V vào ô bên dưới.');
+      }
+    }
+
+    function sendRemotePaste(autoPaste) {
+      const txt = document.getElementById('pasteCodeText').value;
+      if (!txt) return alert('Chưa có nội dung để gửi!');
+      if (currentZoomId <= 0) return;
+      if (!remoteCtrlActive) {
+        toggleRemoteControl(true);
+      }
+      sendWsJson({ type: 'remote_input', target: currentZoomId, ev: 'paste', text: txt, auto_paste: !!autoPaste });
+      closePasteCodeModal();
+    }
+
+    function getNormalizedZoomCoords(e) {
+      const img = document.getElementById('zoomImg');
+      if (!img) return null;
+      const rect = img.getBoundingClientRect();
+      if (rect.width <= 1 || rect.height <= 1) return null;
+      const rx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const ry = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+      return { x: Math.round(rx * 65535), y: Math.round(ry * 65535) };
+    }
+
+    function mapEventToWindowsVk(e) {
+      const special = {
+        Backspace: 0x08, Tab: 0x09, Enter: 0x0D, Escape: 0x1B, Space: 0x20,
+        PageUp: 0x21, PageDown: 0x22, End: 0x23, Home: 0x24,
+        ArrowLeft: 0x25, ArrowUp: 0x26, ArrowRight: 0x27, ArrowDown: 0x28,
+        Insert: 0x2D, Delete: 0x2E,
+        F1: 0x70, F2: 0x71, F3: 0x72, F4: 0x73, F5: 0x74, F6: 0x75,
+        F7: 0x76, F8: 0x77, F9: 0x78, F10: 0x79, F11: 0x7A, F12: 0x7B
+      };
+      if (special[e.key]) return special[e.key];
+      if (e.code && e.code.startsWith('Key') && e.code.length === 4) {
+        return e.code.charCodeAt(3);
+      }
+      if (e.code && e.code.startsWith('Digit') && e.code.length === 6) {
+        return e.code.charCodeAt(5);
+      }
+      const oemMap = {
+        Semicolon: 0xBA, Equal: 0xBB, Comma: 0xBC, Minus: 0xBD, Period: 0xBE,
+        Slash: 0xBF, Backquote: 0xC0, BracketLeft: 0xDB, Backslash: 0xDC,
+        BracketRight: 0xDD, Quote: 0xDE
+      };
+      if (oemMap[e.code]) return oemMap[e.code];
+      if (e.keyCode && e.keyCode > 0 && e.keyCode < 255) return e.keyCode;
+      return 0;
+    }
+
+    (function initRemoteInputBindings() {
+      const img = document.getElementById('zoomImg');
+      const ime = document.getElementById('remoteImeInput');
+
+      img.addEventListener('contextmenu', (e) => {
+        if (remoteCtrlActive) e.preventDefault();
+      });
+
+      img.addEventListener('mousemove', (e) => {
+        if (!remoteCtrlActive || currentZoomId <= 0) return;
+        const now = Date.now();
+        if (now - lastRemoteMoveTs < 25) return;
+        const pt = getNormalizedZoomCoords(e);
+        if (!pt || (pt.x === lastRemoteNx && pt.y === lastRemoteNy)) return;
+        lastRemoteMoveTs = now;
+        lastRemoteNx = pt.x;
+        lastRemoteNy = pt.y;
+        sendWsJson({ type: 'remote_input', target: currentZoomId, ev: 'move', x: pt.x, y: pt.y });
+      });
+
+      img.addEventListener('mousedown', (e) => {
+        if (!remoteCtrlActive || currentZoomId <= 0) return;
+        e.preventDefault();
+        remoteMouseDown = true;
+        if (ime) { ime.value = ''; ime.focus(); }
+        const pt = getNormalizedZoomCoords(e);
+        if (!pt) return;
+        lastRemoteNx = pt.x;
+        lastRemoteNy = pt.y;
+        sendWsJson({ type: 'remote_input', target: currentZoomId, ev: 'down', x: pt.x, y: pt.y, btn: e.button });
+      });
+
+      window.addEventListener('mouseup', (e) => {
+        if (!remoteCtrlActive || currentZoomId <= 0 || !remoteMouseDown) return;
+        remoteMouseDown = false;
+        const pasteOpen = document.getElementById('pasteModal').style.display === 'flex';
+        if (pasteOpen) return;
+        e.preventDefault();
+        const pt = getNormalizedZoomCoords(e);
+        if (!pt) return;
+        sendWsJson({ type: 'remote_input', target: currentZoomId, ev: 'up', x: pt.x, y: pt.y, btn: e.button });
+      });
+
+      img.addEventListener('wheel', (e) => {
+        if (!remoteCtrlActive || currentZoomId <= 0) return;
+        e.preventDefault();
+        const steps = Math.max(-5, Math.min(5, Math.round(-e.deltaY / 40) || (e.deltaY < 0 ? 1 : -1)));
+        sendWsJson({ type: 'remote_input', target: currentZoomId, ev: 'wheel', delta: steps * 120 });
+      }, { passive: false });
+
+      if (ime) {
+        ime.addEventListener('compositionend', (e) => {
+          if (!remoteCtrlActive || currentZoomId <= 0) return;
+          const pasteOpen = document.getElementById('pasteModal').style.display === 'flex';
+          if (pasteOpen) return;
+          const txt = e.data || ime.value;
+          ime.value = '';
+          if (txt) {
+            sendWsJson({ type: 'remote_input', target: currentZoomId, ev: 'text', text: txt });
+          }
+        });
+      }
+    })();
 
     async function openConfigModal() {
       try {
@@ -991,10 +1209,46 @@
     }
 
     document.addEventListener('keydown', (e) => {
+      const pasteOpen = document.getElementById('pasteModal').style.display === 'flex';
+      if (remoteCtrlActive && currentZoomId > 0 && !pasteOpen) {
+        if (e.ctrlKey && e.shiftKey && e.key === 'Escape') {
+          e.preventDefault();
+          toggleRemoteControl(false);
+          return;
+        }
+        if (e.isComposing || e.key === 'Process' || e.key === 'Dead') return;
+        if (e.key === 'Control' || e.key === 'Shift' || e.key === 'Alt' || e.key === 'Meta') {
+          e.preventDefault();
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.ctrlKey && !e.altKey && !e.metaKey && e.key.length === 1) {
+          sendWsJson({ type: 'remote_input', target: currentZoomId, ev: 'text', text: e.key });
+        } else {
+          const vk = mapEventToWindowsVk(e);
+          if (vk > 0) {
+            sendWsJson({
+              type: 'remote_input',
+              target: currentZoomId,
+              ev: 'key',
+              vk,
+              ctrl: e.ctrlKey,
+              alt: e.altKey,
+              shift: e.shiftKey
+            });
+          }
+        }
+        return;
+      }
+
       if (e.key === 'Escape') {
-        closeZoom();
-        closeConfigModal();
-        closeAppsModal();
+        if (pasteOpen) closePasteCodeModal();
+        else {
+          closeZoom();
+          closeConfigModal();
+          closeAppsModal();
+        }
       }
     });
 
@@ -1148,7 +1402,11 @@
           }
         }
       };
-      ws.onclose = () => { wsConn = null; setTimeout(connectWs, 1500); };
+      ws.onclose = () => {
+        wsConn = null;
+        if (remoteCtrlActive) setRemoteControlUi(false);
+        setTimeout(connectWs, 1500);
+      };
     }
 
     async function bootstrap() {
