@@ -140,6 +140,11 @@
     .pc-net-pill.locked { background: rgba(234, 88, 12, 0.85); color: #fff; display: inline-block; }
     .pc-net-pill.open { background: rgba(16, 185, 129, 0.85); color: #fff; display: inline-block; }
     .pc-net-pill.syncing { background: rgba(245, 158, 11, 0.9); color: #0f172a; display: inline-block; }
+    .pc-ver-pill {
+      margin-left: 3px; padding: 1px 4px; border-radius: 4px; font-size: 9px; font-weight: 700;
+      display: none; background: rgba(245, 158, 11, 0.92); color: #0f172a;
+    }
+    .pc-ver-pill.show { display: inline-block; }
 
     .pc-overlay-name {
       position: absolute; left: 0; right: 0; bottom: 0; z-index: 3;
@@ -227,6 +232,7 @@
       <div class="stat-row"><span style="color:#94a3b8;">● Offline:</span><b id="stOffline">36</b></div>
       <div class="stat-row"><span style="color:#f59e0b;">● Đang khóa:</span><b id="stLocked">0</b></div>
       <div class="stat-row"><span style="color:#38bdf8;">● Đồng bộ Net:</span><b id="stNetSync">0/0</b></div>
+      <div class="stat-row"><span style="color:#a78bfa;">● Bản mới nhất:</span><b id="stVerSync">0/0</b></div>
     </div>
 
     <div class="sec-label">Hệ thống & Phần mềm</div>
@@ -409,6 +415,7 @@
             <thead>
               <tr>
                 <th>Máy</th>
+                <th>Agent</th>
                 <th>Python 3</th>
                 <th>MariaDB</th>
                 <th>HeidiSQL</th>
@@ -671,7 +678,7 @@
           card.innerHTML = `
             <img class="pc-full-img" id="img-${pcId}" alt="Máy ${pcId}" />
             <div class="pc-placeholder" id="txt-${pcId}">Chưa bật máy</div>
-            <div class="pc-badge-id"><i class="dot"></i>${String(pcId).padStart(2, '0')}<span class="pc-net-pill" id="netpill-${pcId}" title="Bấm để đồng bộ lại Net cho máy này" onclick="event.stopPropagation();resyncNetOne(${pcId});"></span></div>
+            <div class="pc-badge-id"><i class="dot"></i>${String(pcId).padStart(2, '0')}<span class="pc-net-pill" id="netpill-${pcId}" title="Bấm để đồng bộ lại Net cho máy này" onclick="event.stopPropagation();resyncNetOne(${pcId});"></span><span class="pc-ver-pill" id="verpill-${pcId}"></span></div>
             <div class="pc-overlay-btns" onclick="event.stopPropagation()">${btnsHtml}</div>
             <div class="pc-overlay-name ${stu ? 'assigned' : ''}" title="${escHtml(stu ? stu.name : 'Chưa gán')}">
               ${stuLabel}
@@ -772,8 +779,10 @@
       currentZoomId = id;
       setRemoteControlUi(false);
       const stu = getStudentAtStation(id);
+      const stObj = lastStatus && lastStatus.stations ? lastStatus.stations.find(s => s.id === id) : null;
+      const verTag = (stObj && stObj.online && stObj.version) ? ` (v${stObj.version})` : '';
       document.getElementById('zoomTitle').textContent =
-        `MÁY ${String(id).padStart(2, '0')}` + (stu ? ` — ${stu.name}` : '');
+        `MÁY ${String(id).padStart(2, '0')}` + (stu ? ` — ${stu.name}` : '') + verTag;
       const thumb = document.getElementById('img-' + id);
       if (thumb && thumb.src) document.getElementById('zoomImg').src = thumb.src;
       document.getElementById('zoomModal').style.display = 'flex';
@@ -1150,13 +1159,15 @@
       const appIds = ['python', 'mariadb', 'heidisql', 'inkscape', 'gimp', 'thonny'];
       const onlineStations = data.stations.filter(s => s.online);
       if (onlineStations.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="7" style="color:#64748b;font-style:italic;">Chưa có máy học sinh nào Online.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="8" style="color:#64748b;font-style:italic;">Chưa có máy học sinh nào Online.</td></tr>';
         return;
       }
       tbody.innerHTML = onlineStations.map(st => {
         const appMap = {};
         (st.apps || []).forEach(a => { appMap[a.id] = a; });
         const instMap = st.install_status || {};
+        const verOk = st.version === data.server_version;
+        const verCell = `<td><span class="badge ${verOk ? 'b-ok' : 'b-warn'}">v${escHtml(st.version || '?')}</span></td>`;
         const cells = appIds.map(aid => {
           const inst = instMap[aid];
           if (inst && (inst.state === 'queued' || inst.state === 'downloading' || inst.state === 'installing')) {
@@ -1172,7 +1183,7 @@
           const verShort = a.version ? ' ' + escHtml(a.version.split(' ')[0].slice(0, 8)) : '';
           return `<td title="${escHtml(a.detail || '')}"><span class="badge b-ok">✓${verShort}</span></td>`;
         }).join('');
-        return `<tr><td><b>M${String(st.id).padStart(2, '0')}</b></td>${cells}</tr>`;
+        return `<tr><td><b>M${String(st.id).padStart(2, '0')}</b></td>${verCell}${cells}</tr>`;
       }).join('');
     }
 
@@ -1298,13 +1309,14 @@
 
       const configuredSlots = getAllConfiguredSlots();
       const unmappedOnline = [];
-      let online = 0, lockedCnt = 0, netSyncedCnt = 0;
+      let online = 0, lockedCnt = 0, netSyncedCnt = 0, verSyncedCnt = 0;
 
       for (const st of data.stations) {
         if (st.online) {
           online++;
           if (st.locked) lockedCnt++;
           if (st.net_synced && st.net_locked === netLocked) netSyncedCnt++;
+          if (st.version === data.server_version) verSyncedCnt++;
           if (!configuredSlots.has(st.id)) unmappedOnline.push(st.id);
         }
 
@@ -1313,6 +1325,7 @@
         const img = document.getElementById('img-' + st.id);
         const lbtn = document.getElementById('lockbtn-' + st.id);
         const npill = document.getElementById('netpill-' + st.id);
+        const vpill = document.getElementById('verpill-' + st.id);
         if (!card) continue;
 
         const stu = getStudentAtStation(st.id);
@@ -1320,6 +1333,9 @@
           (st.online ? ' online' : '') +
           (st.locked ? ' locked' : '') +
           (stu && stu.watch ? ' watched' : '');
+        card.title = st.online
+          ? `Máy ${String(st.id).padStart(2, '0')} | IP: ${st.ip || '?'} | Agent: v${st.version || '?'}`
+          : `Máy ${String(st.id).padStart(2, '0')} (Offline)`;
 
         if (lbtn) lbtn.textContent = st.locked ? '🔓' : '🔒';
         if (npill) {
@@ -1336,6 +1352,21 @@
             npill.className = 'pc-net-pill open';
             npill.textContent = '🌐Net';
           }
+        }
+        if (vpill) {
+          if (st.online && st.version && st.version !== data.server_version) {
+            vpill.className = 'pc-ver-pill show';
+            vpill.textContent = 'v' + st.version;
+            vpill.title = `Bản cũ v${st.version} (Server v${data.server_version})`;
+          } else {
+            vpill.className = 'pc-ver-pill';
+            vpill.textContent = '';
+          }
+        }
+        if (currentZoomId === st.id && st.online) {
+          document.getElementById('zoomTitle').textContent =
+            `MÁY ${String(st.id).padStart(2, '0')}` + (stu ? ` — ${stu.name}` : '') +
+            (st.version ? ` (v${st.version})` : '');
         }
 
         if (st.online) {
@@ -1370,6 +1401,11 @@
       if (stNetSyncEl) {
         stNetSyncEl.textContent = `${netSyncedCnt}/${online}`;
         stNetSyncEl.style.color = (online > 0 && netSyncedCnt < online) ? '#fbbf24' : '#38bdf8';
+      }
+      const stVerSyncEl = document.getElementById('stVerSync');
+      if (stVerSyncEl) {
+        stVerSyncEl.textContent = `${verSyncedCnt}/${online}`;
+        stVerSyncEl.style.color = (online > 0 && verSyncedCnt < online) ? '#fbbf24' : '#22c55e';
       }
     }
 

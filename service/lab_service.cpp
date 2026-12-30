@@ -1139,21 +1139,23 @@ bool LaunchAgentInUserSession(DWORD sessionId) {
 
 // Thực hiện thay thế nóng lab_agent.exe khi có gói cập nhật OTA hợp lệ
 bool PerformAgentHotSwap(const std::string& stagedFileUtf8, const std::string& expectedSha256,
-                         const std::string& newVersion) {
+                         const std::string& newVersion, bool alreadyHoldingUpdateLock = false) {
   std::wstring stagedPath = lm::Utf8ToWide(stagedFileUtf8);
   if (GetFileAttributesW(stagedPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    lm::AppendDiagnosticLog(L"service.log", "OTA failed: staged file not found: " + stagedFileUtf8);
     return false;
   }
 
   if (!expectedSha256.empty()) {
     std::string actualHash = lm::ComputeFileSha256(stagedPath);
     if (_stricmp(actualHash.c_str(), expectedSha256.c_str()) != 0) {
+      lm::AppendDiagnosticLog(L"service.log", "OTA failed: SHA-256 mismatch");
       DeleteFileW(stagedPath.c_str());
       return false;
     }
   }
 
-  g_updatingAgent.store(true);
+  if (!alreadyHoldingUpdateLock) g_updatingAgent.store(true);
   TerminateAllAgents();
   Sleep(500);
 
@@ -1162,22 +1164,25 @@ bool PerformAgentHotSwap(const std::string& stagedFileUtf8, const std::string& e
   std::wstring backupExe = dir + L"\\lab_agent.exe.bak";
 
   DeleteFileW(backupExe.c_str());
-  for (int attempt = 0; attempt < 5; ++attempt) {
+  for (int attempt = 0; attempt < 6; ++attempt) {
     if (MoveFileW(targetExe.c_str(), backupExe.c_str())) break;
     Sleep(200);
   }
 
+  // Dùng CopyFileW thay vì MoveFileW để file đích luôn kế thừa ACL khóa chặt của thư mục Program Files
   bool swapped = false;
-  for (int attempt = 0; attempt < 5; ++attempt) {
-    if (MoveFileW(stagedPath.c_str(), targetExe.c_str())) {
+  for (int attempt = 0; attempt < 6; ++attempt) {
+    if (CopyFileW(stagedPath.c_str(), targetExe.c_str(), FALSE)) {
       swapped = true;
       break;
     }
     Sleep(200);
   }
+  DeleteFileW(stagedPath.c_str());
 
   if (!swapped) {
     MoveFileW(backupExe.c_str(), targetExe.c_str());
+    lm::AppendDiagnosticLog(L"service.log", "OTA failed: could not replace lab_agent.exe -> rolled back");
   } else {
     DeleteFileW(backupExe.c_str());
     std::lock_guard<std::mutex> lock(g_cfgMutex);
@@ -1185,10 +1190,82 @@ bool PerformAgentHotSwap(const std::string& stagedFileUtf8, const std::string& e
       g_sysCfg.version = newVersion;
       lm::SaveSystemConfig(g_sysCfg);
     }
+    lm::AppendDiagnosticLog(L"service.log",
+                            "OTA hot-swap succeeded -> version=" + newVersion);
   }
 
   g_updatingAgent.store(false);
   return swapped;
+}
+
+bool DownloadUrlToFileFromServer(const std::string& serverIp, uint16_t serverPort,
+                                 const std::string& urlPath, const std::wstring& destPath) {
+  HINTERNET hSession = WinHttpOpen(L"LabManager-Service-OTA/1.5",
+                                   WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0);
+  if (!hSession) return false;
+  WinHttpSetTimeouts(hSession, 5000, 5000, 15000, 60000);
+
+  std::wstring wHost = lm::Utf8ToWide(serverIp);
+  std::wstring wPath = lm::Utf8ToWide(urlPath.empty() ? "/updates/lab_agent.exe" : urlPath);
+
+  HINTERNET hConnect = WinHttpConnect(hSession, wHost.c_str(), serverPort, 0);
+  bool ok = false;
+  if (hConnect) {
+    HINTERNET hReq = WinHttpOpenRequest(hConnect, L"GET", wPath.c_str(), nullptr,
+                                        WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0);
+    if (hReq && WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                                   WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+        WinHttpReceiveResponse(hReq, nullptr)) {
+      DWORD statusCode = 0, len = sizeof(statusCode);
+      WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                          nullptr, &statusCode, &len, nullptr);
+      if (statusCode == 200) {
+        HANDLE hFile = CreateFileW(destPath.c_str(), GENERIC_WRITE, 0, nullptr,
+                                   CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hFile != INVALID_HANDLE_VALUE) {
+          DWORD avail = 0;
+          DWORD total = 0;
+          bool readOk = true;
+          while (WinHttpQueryDataAvailable(hReq, &avail) && avail > 0) {
+            std::vector<uint8_t> buf(avail);
+            DWORD got = 0;
+            if (WinHttpReadData(hReq, buf.data(), avail, &got) && got > 0) {
+              DWORD written = 0;
+              if (!WriteFile(hFile, buf.data(), got, &written, nullptr) || written != got) {
+                readOk = false;
+                break;
+              }
+              total += written;
+            } else {
+              readOk = false;
+              break;
+            }
+          }
+          CloseHandle(hFile);
+          ok = readOk && total > 0;
+          if (!ok) DeleteFileW(destPath.c_str());
+        }
+      }
+    }
+    if (hReq) WinHttpCloseHandle(hReq);
+    WinHttpCloseHandle(hConnect);
+  }
+  WinHttpCloseHandle(hSession);
+  return ok;
+}
+
+void RunSystemOtaDownloadAndSwap(std::string serverIp, uint16_t serverPort,
+                                 std::string urlPath, std::string sha256, std::string newVer) {
+  std::wstring staged = lm::GetCurrentExecutableDir() + L"\\lab_agent_update.exe";
+  lm::AppendDiagnosticLog(L"service.log",
+                          "OTA SYSTEM download start from " + serverIp + ":" +
+                          std::to_string(serverPort) + urlPath + " -> v" + newVer);
+  if (!DownloadUrlToFileFromServer(serverIp, serverPort, urlPath, staged)) {
+    lm::AppendDiagnosticLog(L"service.log", "OTA SYSTEM download failed");
+    g_updatingAgent.store(false);
+    return;
+  }
+  PerformAgentHotSwap(lm::WideToUtf8(staged), sha256, newVer, true);
 }
 
 // Tắt hoặc khởi động lại máy bằng đặc quyền SYSTEM (hoạt động ngay cả khi user HocSinh bị hạn chế)
@@ -1288,6 +1365,21 @@ void PipeControlThread() {
           }
           if (ipChanged) RequestFirewallSync(false);
           reply = "{\"ok\":true}";
+        } else if (cmd == "ota_download_and_swap") {
+          std::string ip = lm::Trim(lm::JsonGetString(req, "server_ip"));
+          int port = lm::JsonGetInt(req, "server_port", 8000);
+          std::string url = lm::JsonGetString(req, "url", "/updates/lab_agent.exe");
+          std::string sha = lm::JsonGetString(req, "sha256");
+          std::string ver = lm::JsonGetString(req, "version");
+          if (ip.empty()) {
+            std::lock_guard<std::mutex> lock(g_cfgMutex);
+            ip = g_sysCfg.last_server_ip.empty() ? g_sysCfg.server_ip : g_sysCfg.last_server_ip;
+          }
+          if (!ip.empty() && !g_updatingAgent.exchange(true)) {
+            uint16_t uPort = (port > 0 && port <= 65535) ? static_cast<uint16_t>(port) : 8000;
+            std::thread(RunSystemOtaDownloadAndSwap, ip, uPort, url, sha, ver).detach();
+            reply = "{\"ok\":true}";
+          }
         } else if (cmd == "ota_swap") {
           std::string staged = lm::JsonGetString(req, "staged_path");
           std::string sha = lm::JsonGetString(req, "sha256");

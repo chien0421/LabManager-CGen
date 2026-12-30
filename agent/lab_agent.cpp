@@ -252,10 +252,26 @@ void InstallStatusPollLoop() {
 
 void DownloadAndApplyOta(const std::string& urlPath, const std::string& sha256,
                          const std::string& newVersion) {
-  std::wstring wHost = lm::Utf8ToWide(g_resolvedServerIp);
-  std::wstring wPath = lm::Utf8ToWide(urlPath.empty() ? "/updates/lab_agent.exe" : urlPath);
+  std::string safeUrl = urlPath.empty() ? "/updates/lab_agent.exe" : urlPath;
 
-  HINTERNET hSession = WinHttpOpen(L"LabManager-Agent-OTA/1.2",
+  // Ưu tiên nhờ lab_service.exe (quyền SYSTEM) trực tiếp tải & thay nóng (chạy mượt 100% dưới user HocSinh)
+  std::string svcReq = "{\"cmd\":\"ota_download_and_swap\",\"server_ip\":\"" +
+                       lm::JsonEscape(g_resolvedServerIp) +
+                       "\",\"server_port\":" + std::to_string(g_resolvedServerPort) +
+                       ",\"url\":\"" + lm::JsonEscape(safeUrl) +
+                       "\",\"sha256\":\"" + lm::JsonEscape(sha256) +
+                       "\",\"version\":\"" + lm::JsonEscape(newVersion) + "\"}";
+  if (SendServicePipeRequest(svcReq)) {
+    lm::AppendDiagnosticLog(L"agent.log",
+                            "OTA delegated to lab_service.exe -> target v" + newVersion);
+    return;
+  }
+
+  // Dự phòng cho lab_service bản cũ: tải vào thư mục %TEMP% (user HocSinh có quyền ghi) rồi gọi ota_swap
+  std::wstring wHost = lm::Utf8ToWide(g_resolvedServerIp);
+  std::wstring wPath = lm::Utf8ToWide(safeUrl);
+
+  HINTERNET hSession = WinHttpOpen(L"LabManager-Agent-OTA/1.5",
                                    WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0);
   if (!hSession) return;
 
@@ -275,8 +291,11 @@ void DownloadAndApplyOta(const std::string& urlPath, const std::string& sha256,
     WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                         nullptr, &statusCode, &sLen, nullptr);
     if (statusCode == 200) {
-      std::wstring dir = lm::GetCurrentExecutableDir();
-      std::wstring stagedFile = dir + L"\\lab_agent_update.exe";
+      wchar_t tmpDir[MAX_PATH] = {};
+      DWORD tLen = GetTempPathW(MAX_PATH, tmpDir);
+      std::wstring stagedFile = (tLen > 0 && tLen < MAX_PATH)
+                                    ? (std::wstring(tmpDir) + L"lab_agent_update.exe")
+                                    : (lm::GetCurrentExecutableDir() + L"\\lab_agent_update.exe");
       HANDLE hFile = CreateFileW(stagedFile.c_str(), GENERIC_WRITE, 0, nullptr,
                                  CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
       if (hFile != INVALID_HANDLE_VALUE) {
@@ -306,6 +325,10 @@ void DownloadAndApplyOta(const std::string& urlPath, const std::string& sha256,
         } else {
           DeleteFileW(stagedFile.c_str());
         }
+      } else {
+        lm::AppendDiagnosticLog(L"agent.log",
+                                "OTA fallback failed: cannot write staged file err=" +
+                                std::to_string(GetLastError()));
       }
     }
   }
@@ -651,9 +674,10 @@ void NetworkLoop() {
             }
           }
 
+          // Luôn báo phiên bản thực tế của chính file nhị phân lab_agent.exe đang chạy
           std::string hello = "{\"type\":\"hello\",\"station_id\":" +
                               std::to_string(g_cfg.station_id) +
-                              ",\"version\":\"" + lm::JsonEscape(g_cfg.version) + "\"}";
+                              ",\"version\":\"" + lm::JsonEscape(lm::kAppVersion) + "\"}";
           WsSendText(hello);
           SendNetStateToServer();
           std::thread(SendAppsInventoryToServer).detach();
